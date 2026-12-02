@@ -24,6 +24,10 @@
 #  ai_digest/demo, skipping collection and summarization, so that the
 #  viewer has something to show before an API key is configured.
 #
+#  The 'prune' command removes old reports when the operator asks for
+#  it. It lists what is older than the days kept and changes nothing
+#  unless --apply is given. It is never run by the pipeline itself.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -43,6 +47,8 @@
 #                         [OVERRIDE ...] [--verbose]
 #      python cli.py render DATE [OVERRIDE ...] [--verbose]
 #      python cli.py list [--data-dir DIR] [--verbose]
+#      python cli.py prune [--keep-days N] [--apply] [--data-dir DIR]
+#                          [--verbose]
 #      python cli.py -h | --help
 #      python cli.py -v | --version
 #
@@ -58,6 +64,16 @@
 #      without collecting or calling the API again.
 #  - list
 #      Print the dates of the stored reports.
+#  - prune
+#      List the stored reports older than --keep-days calendar days,
+#      counted on the host's local calendar with today included, and
+#      delete their date directories only when --apply is given. It
+#      needs no API, no network and no setting other than DATA_DIR.
+#  - --keep-days N
+#      Calendar days of reports 'prune' keeps, today included. A
+#      positive whole number, 90 by default.
+#  - --apply
+#      Make 'prune' delete what it lists. Without it, nothing changes.
 #  - --date YYYY-MM-DD
 #      Date the report is filed under. Defaults to today in the host's
 #      local time zone for 'run', and to the date recorded in the
@@ -112,8 +128,9 @@
 #       missing, because SUMMARIZER_BACKEND,
 #       SUMMARIZER_THINKING_MODE or SUMMARIZER_TOOL_CHOICE_MODE holds
 #       an unknown value, because the effective NEWS_FEED_URLS holds a
-#       non-HTTPS item, or because a setting this project no longer
-#       reads is still exported.
+#       non-HTTPS item, because a setting this project no longer
+#       reads is still exported, or because 'prune' could not read the
+#       archive or delete a report.
 #  - 2: The command line was rejected, for example because an option
 #       expecting a positive number received something else, or because
 #       'run --date' names a date after today on the host's calendar.
@@ -126,8 +143,8 @@
 #
 #  Version History:
 #  v2.6 2026-12-02
-#       Collect the window run --date selects, ending at midnight after a past
-#       date, and refuse a future date, an incompatible change to --date.
+#       Align run --date with its collection window, refusing future dates,
+#       an incompatible change, and add manual pruning of old reports.
 #  v2.5 2026-11-15
 #       Reject --lookback-hours outside the UTC datetime range, an incompatible
 #       change to accepted option values.
@@ -191,7 +208,8 @@ from ai_digest.images import fallback, resolver
 from ai_digest.render import build, compose_image
 from ai_digest.storage import (ReportPublicationError, copy_existing_report,
                                is_valid_date, list_dates, load_report,
-                               publication_workspace, report_dir,
+                               prunable_dates, publication_workspace,
+                               remove_report, report_dir,
                                stored_collection_window, write_report_json)
 from config import (BASE_DIR, DEFAULT_USER_AGENT, LOOKBACK_HOURS_RANGE,
                     MAX_REPORT_TOPICS, SUMMARIZER_BACKENDS,
@@ -942,6 +960,55 @@ def command_list(_args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def command_prune(args: argparse.Namespace, config: Config) -> int:
+    """
+    List the reports older than --keep-days, and delete them on --apply.
+
+    The host's local date is read once, at the start, so a run that
+    crosses midnight neither gains nor loses a candidate. Every
+    candidate is chosen before the first deletion. Deletion stops at the
+    first failure, which is reported with what was already deleted: a
+    report already gone is not restored, and the one that failed may be
+    partly deleted.
+    """
+    today = _host_date(_now())
+    try:
+        dates = prunable_dates(config.data_dir, today, args.keep_days)
+    except OSError as error:
+        logger.error("cannot read the archive %s: %s", config.data_dir,
+                     error)
+        return 1
+
+    print("archive: {0}".format(os.path.realpath(config.data_dir)))
+    print("keeping {0} calendar days up to {1}, today included".format(
+        args.keep_days, today.isoformat()))
+    print("reports older than that: {0}".format(len(dates)))
+    for date in dates:
+        print("  {0}".format(date))
+    if not args.apply:
+        print("dry run: nothing was deleted; add --apply to delete "
+              "the {0} reports listed".format(len(dates)))
+        return 0
+
+    deleted = []
+    for date in dates:
+        try:
+            remove_report(config.data_dir, date)
+        except (OSError, RuntimeError) as error:
+            logger.error(
+                "deleting the report for %s failed, and its directory may "
+                "be partly deleted: %s; %d of %d reports were deleted "
+                "before it (%s) and the remaining %d were not attempted",
+                date, error, len(deleted), len(dates),
+                ", ".join(deleted) or "none",
+                len(dates) - len(deleted) - 1)
+            return 1
+        deleted.append(date)
+        print("deleted {0}".format(date))
+    print("deleted {0} of {1} reports".format(len(deleted), len(dates)))
+    return 0
+
+
 def add_common_options(parser: argparse.ArgumentParser) -> None:
     """ Add the options every subcommand accepts. """
     parser.add_argument("--data-dir",
@@ -1075,6 +1142,17 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     list_parser = subparsers.add_parser("list", help="list stored reports")
     add_common_options(list_parser)
     list_parser.set_defaults(handler=command_list, loader=load_list_config)
+
+    prune_parser = subparsers.add_parser(
+        "prune", help="list old reports, and delete them with --apply")
+    prune_parser.add_argument("--keep-days", type=positive_int, default=90,
+                              help="calendar days of reports to keep, "
+                                   "today included (default: 90)")
+    prune_parser.add_argument("--apply", action="store_true",
+                              help="delete the listed reports; without "
+                                   "it nothing is changed")
+    add_common_options(prune_parser)
+    prune_parser.set_defaults(handler=command_prune, loader=load_list_config)
 
     args = parser.parse_args(argv)
     if args.command == "run":

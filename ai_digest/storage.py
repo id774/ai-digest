@@ -26,6 +26,13 @@
 #  taken its place. Neither directory is named like a date, so neither
 #  is ever listed or served as a report of its own.
 #
+#  Old reports are removed only on an explicit request, through
+#  prunable_dates() and remove_report(). Only a real date directory
+#  directly under DATA_DIR whose report.json is a regular file that
+#  load_report() accepts counts as a report. Symbolic links are never
+#  followed, a mount point is never removed, and anything else under
+#  DATA_DIR is left alone.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -37,8 +44,8 @@
 #
 #  Version History:
 #  v1.8 2026-12-02
-#       Read the collection window a report records, only when its UTC start
-#       and end agree with lookback_hours, and format it for display.
+#       Read and format valid stored UTC collection windows and safely remove
+#       old report directories when explicitly requested.
 #  v1.7 2026-11-07
 #       Reject non-ASCII digit dates, reports above six topics and summary
 #       images outside their directory, all incompatible changes to what is read.
@@ -68,8 +75,9 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ai_digest import Topic
@@ -424,18 +432,42 @@ def load_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
 
     Returns:
         A dictionary with the keys 'date', 'topics' as Topic objects and
-        'stats', or None when the report does not exist or is corrupt.
+        'stats', or None when the report does not exist, is corrupt or
+        cannot be read.
+    """
+    try:
+        return _read_report(data_dir, date)
+    except OSError:
+        return None
+
+
+def _read_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
+    """
+    Read one report as load_report() does, raising a failure to read it.
+
+    A missing or corrupt report, or a report.json that is not a regular
+    file, is None, exactly as for load_report(). Only an error examining,
+    opening or reading report.json is raised, for prune, which must not
+    take a report it could not read for one that is not there.
+
+    Raises:
+        OSError: report.json could not be examined, opened or read.
     """
     try:
         path = os.path.join(report_dir(data_dir, date), REPORT_FILENAME)
     except ValueError:
         return None
-    if not os.path.isfile(path):
+    # os.path.isfile() would read a stat() failure, such as EIO or a
+    # refused permission, as an absent file. Only absence is None here.
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+    except (FileNotFoundError, NotADirectoryError):
         return None
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except (OSError, ValueError):
+    except ValueError:
         return None
     if not isinstance(payload, dict):
         return None
@@ -536,6 +568,103 @@ def list_dates(data_dir: str) -> List[str]:
         and os.path.isfile(os.path.join(data_dir, name, REPORT_FILENAME))
     ]
     return sorted(dates, reverse=True)
+
+
+def _is_identified_report(root: str, name: str) -> bool:
+    """
+    Return True when root/name is a report prune may remove.
+
+    root/name must be a real directory, not a symbolic link and not a
+    mount point, holding report.json as a regular file rather than a
+    link, and it must read as load_report() reads it. lstat() is used
+    throughout, so no link is followed to decide. A name that has
+    disappeared in the meantime is not a report, and neither is a
+    corrupt one. Any failure to examine it, its parent or its
+    report.json, or to read the latter, is raised instead, naming the
+    date, since the archive can then not be judged safely.
+
+    Raises:
+        OSError: root/name, root or report.json could not be examined,
+            or report.json could not be read.
+    """
+    path = os.path.join(root, name)
+    try:
+        entry = os.lstat(path)
+        if not stat.S_ISDIR(entry.st_mode):
+            return False
+        # Tell a mount point apart as os.path.ismount() does, by its
+        # device and inode against its parent, the archive. ismount()
+        # reads a failure to examine either as "not a mount point".
+        parent = os.lstat(root)
+        if entry.st_dev != parent.st_dev or entry.st_ino == parent.st_ino:
+            return False
+        report = os.lstat(os.path.join(path, REPORT_FILENAME))
+        if not stat.S_ISREG(report.st_mode):
+            return False
+        return _read_report(root, name) is not None
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise OSError("cannot examine the report for {0}: {1}".format(
+            name, error)) from error
+
+
+def prunable_dates(data_dir: str, today: date,
+                   keep_days: int) -> List[str]:
+    """
+    Return the dates of the stored reports older than keep_days, oldest
+    first.
+
+    A report dated d is returned when (today - d).days >= keep_days, so
+    the keep_days most recent calendar days, today included, and any
+    later date are kept, whatever the gaps between stored dates. Only
+    what _is_identified_report() accepts is returned: staging and
+    backup directories, links, files and anything that does not read
+    as a report are never candidates. Nothing is changed.
+
+    Args:
+        data_dir: The archive. Its real directory is what is examined.
+        today: The host's local date, fixed by the caller for the run.
+        keep_days: Calendar days kept, one or more. A value beyond the
+            date range simply keeps every report.
+
+    Raises:
+        OSError: The archive is missing, is not a directory, or it or
+            one of its entries could not be examined.
+    """
+    root = os.path.realpath(data_dir)
+    with os.scandir(root) as entries:
+        names = sorted(entry.name for entry in entries)
+    dates = []
+    for name in names:
+        if not is_valid_date(name):
+            continue
+        age = (today - datetime.strptime(name, "%Y-%m-%d").date()).days
+        if age >= keep_days and _is_identified_report(root, name):
+            dates.append(name)
+    return dates
+
+
+def remove_report(data_dir: str, date: str) -> None:
+    """
+    Remove the whole directory of one stored report.
+
+    The date is examined again just before removal, and a directory
+    that no longer reads as a report is refused rather than removed.
+    shutil.rmtree() removes a link inside the directory as a link,
+    without following it. A failure partway through can leave the
+    directory partly removed. Nothing is restored or retried.
+
+    Raises:
+        RuntimeError: The date no longer names a removable report.
+        OSError: The directory could not be examined or removed.
+    """
+    root = os.path.realpath(data_dir)
+    if not is_valid_date(date) or not _is_identified_report(root, date):
+        raise RuntimeError(
+            "{0} no longer names a stored report in {1}; it was not "
+            "removed".format(date, root))
+    shutil.rmtree(os.path.join(root, date))
 
 
 def summary_image_path(data_dir: str, date: str) -> Optional[str]:

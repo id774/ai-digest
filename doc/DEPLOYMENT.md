@@ -360,6 +360,25 @@ reproducible and need no backup.
 already written are not touched by a rollback. `cli.py render DATE` redraws one
 from its stored JSON when a rendering change has to be undone in place.
 
+**Prune old reports** by hand when the archive has grown more than you want to
+keep. Look at what would go first, then delete it:
+
+```sh
+sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py prune'
+sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py prune --apply'
+```
+
+The first command only lists the reports older than the days kept, 90 by
+default or `--keep-days N`, counted on the host's local calendar with today
+included. The second deletes those date directories and nothing else. It makes
+no API request and costs nothing. Deletion cannot be undone, and collecting a
+date again does not bring its report back, so take the backup above first if
+any of those reports must be kept. Run it at a time when the scheduled batch is
+not running and no `run`, `demo` or `render` is writing to the archive, because
+nothing locks the archive against two commands writing to it at once. The viewer
+can keep serving meanwhile. Pruning is not meant to be scheduled: it is run when
+an operator decides to.
+
 ## When a run fails
 
 The batch says why in its log and exits `1`. The following failures are worth

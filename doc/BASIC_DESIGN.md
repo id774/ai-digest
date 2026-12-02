@@ -774,7 +774,7 @@ archive on every restart.
 
 ## 14. The batch
 
-Four subcommands:
+Subcommands:
 
 | Subcommand | Does |
 |---|---|
@@ -782,6 +782,7 @@ Four subcommands:
 | `demo` | the same from the bundled sample, collecting nothing and calling nothing |
 | `render` | rebuild the HTML and the image from a stored report |
 | `list` | print the stored dates |
+| `prune` | list the reports older than the days kept, and delete them with `--apply` |
 
 `--version` and `--help` print and exit. Every setting except the two
 credentials and the viewer's port also has an option named after its variable,
@@ -908,6 +909,55 @@ violation rather than letting a malformed one reach `Entry.from_dict()` or
 `build_report` object is not checked here. It goes through the same
 `to_topics()` validation a live tool call's answer does.
 
+### Pruning old reports
+
+`prune` removes old reports when an operator runs it, and is never run by the
+pipeline. `--keep-days`, a positive whole number defaulting to `90`, and
+`--apply` are its own options, beside the `--data-dir` and `--verbose` every
+subcommand takes. A zero, negative or non-numeric value is refused by the
+parser with exit `2`, before any setting is read. It resolves its archive
+through `load_list_config()` and the existing overrides, so `DATA_DIR` keeps its
+precedence and normalization and is the only setting read: no endpoint,
+credential, font or batch setting can stop it, and it reaches no network.
+
+The responsibilities split along the existing boundary:
+
+- `cli.py` reads the host's local date once, when the command starts, so a run
+  crossing midnight neither gains nor loses a candidate, and passes that date,
+  the days kept and the archive to storage. It prints the archive's real path,
+  the days kept, the candidates oldest first and their number, then either says
+  that nothing was deleted or deletes them one by one, printing each, and
+  returns the status.
+- `prunable_dates()` in `ai_digest/storage.py` scans the real directory of the
+  archive and returns, oldest first, the dates whose age in calendar days,
+  today less the date, is at least the days kept. The comparison works on
+  whole days, so a value far beyond the date range keeps everything instead of
+  overflowing. A date is a candidate only when it is a real directory, not a
+  symbolic link or a mount point, named as `is_valid_date()` accepts, whose
+  `report.json` is a regular file and which `load_report()` accepts. Every check
+  uses `lstat()`, so no link is followed to decide, and staging and backup
+  directories, files, corrupt or mismatched reports and anything else are left
+  alone. `list_dates()` is not used for this, since it guarantees neither, and
+  it stays as it is.
+- `remove_report()` checks the date again, refusing with an error one that no
+  longer reads as a report, then removes the whole date directory with
+  `shutil.rmtree()`, which removes a link inside it as a link without
+  following it. This is the only place `prune` changes anything.
+
+Every candidate is chosen before the first removal. An archive that is missing,
+is not a directory or cannot be listed, an entry that cannot be examined, and a
+failed or refused removal are logged at `ERROR` and end the command with exit
+`1`. Removal stops at the first failure, and the message names the date, the
+reason, the reports already removed and those not attempted, and says that the
+failed directory may be partly removed. Nothing is restored or retried. An empty
+archive, nothing to remove and a repeated run all exit `0`. Without `--apply`,
+nothing is created, changed or removed.
+
+The archive format, the other subcommands and the viewer are unchanged. A
+removed date is simply absent, so the viewer answers it as it answers any date
+never stored. `prune` must not run while another command writes to the same
+archive. That is a condition of operation, not a lock it takes.
+
 ## 15. The viewer
 
 Five routes, no credential, no outbound access, nothing that writes:
@@ -961,7 +1011,7 @@ resolves exactly that scope and nothing past it.
 | Loader | Used by | Resolves |
 |---|---|---|
 | `load_viewer_config()` | `app.py` | `DATA_DIR`, `PORT` |
-| `load_list_config()` | `cli.py list` | `DATA_DIR` |
+| `load_list_config()` | `cli.py list`, `cli.py prune` | `DATA_DIR` |
 | `load_render_config()` | `cli.py render` | `DATA_DIR`, `AI_DIGEST_FONT_PATH`, `LOOKBACK_HOURS` |
 | `load_demo_config()` | `cli.py demo` | `DATA_DIR`, `AI_DIGEST_FONT_PATH`, `MAX_TOPICS` |
 | `load_run_config()` | `cli.py run` | every batch and endpoint setting except `PORT` |
@@ -1108,7 +1158,7 @@ fails.
 | Exit code | Meaning |
 |---|---|
 | `0` | the command completed. `--help` and `--version` end here too |
-| `1` | the command failed: nothing collected, no topic, a missing credential, or a setting no backend can serve |
+| `1` | the command failed: nothing collected, no topic, a missing credential, a setting no backend can serve, or an archive `prune` could not read or a report it could not delete |
 | `2` | the command line was rejected by the parser. Nothing collected, no request spent |
 
 Exit 2 is the parser's, which is what makes a typo in an option cost nothing.
@@ -1201,8 +1251,10 @@ a same-date failure, link schemes, each of the three backends, the protocol
 options and the fallback chain, the output budget, the request timeout,
 scraping, the card's line breaking, the summary image legend, the report date
 and window a run selects, their boundaries under fixed clocks and time zones,
-the window a rebuild announces, and the sample. A passing suite says nothing
-about the
+the window a rebuild announces, the sample, and the reports `prune` selects
+and removes, against a temporary archive whose every byte, and a sentinel
+beside it, is compared before and after. A passing suite says nothing about
+the
 sources or the endpoint being reachable.
 
 ## 22. Mapping to the requirements
@@ -1226,5 +1278,5 @@ sources or the endpoint being reachable.
 | §20 records | the statistics block of `report.json` |
 | §22 configuration | the precedence chain, the execution scope table and the two budgets in §16 |
 | §23 security | the four measures in §19, and the viewer's configuration scope in §16 |
-| §24 operation | the deployment shape and the backup unit in §20 |
+| §24 operation | the deployment shape and the backup unit in §20, and `prune` in §14 |
 | §25 tests | §21, offline by construction |
