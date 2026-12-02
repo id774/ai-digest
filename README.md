@@ -32,8 +32,9 @@ the daily collection and generation, writes everything under
 that serves what the batch already produced, so a failed or slow run never takes
 the site down and the web process needs no API key. The two also resolve their
 configuration independently: the viewer reads only `DATA_DIR` and `PORT`,
-`cli.py list` reads only `DATA_DIR`, and a malformed or missing batch setting
-can never stop either one. See [Configuration](#configuration).
+`cli.py list` and `cli.py prune` read only `DATA_DIR`, and a malformed or
+missing batch setting can never stop any of them. See
+[Configuration](#configuration).
 
 Every topic carries an illustration. The application first tries to obtain a
 real image from the source, an `ar5iv` figure for arXiv papers or the Open Graph
@@ -176,7 +177,8 @@ command-line overrides on `cli.py` except `SUMMARIZER_API_KEY` and
 [Overriding a setting for one run](#overriding-a-setting-for-one-run).
 
 Each execution path resolves only the settings it actually uses: `cli.py run`
-reads the full table below except `PORT`. `cli.py list` reads only `DATA_DIR`.
+reads the full table below except `PORT`. `cli.py list` and `cli.py prune` read
+only `DATA_DIR`.
 `cli.py render` adds `AI_DIGEST_FONT_PATH` and `LOOKBACK_HOURS`, the latter only
 as the fallback for a stored report predating that statistic. `cli.py demo` adds
 `AI_DIGEST_FONT_PATH` and `MAX_TOPICS`, but not `LOOKBACK_HOURS`, since demo
@@ -598,6 +600,7 @@ python cli.py run --no-images         # skip scraping, generate every card
 python cli.py run --verbose           # debug level logging
 python cli.py render 2026-07-25       # rebuild HTML and PNG from stored JSON
 python cli.py list                    # print the stored report dates
+python cli.py prune                   # list reports older than 90 days
 ```
 
 `render` never calls the API, so it is the cheap way to try a layout change on
@@ -666,6 +669,55 @@ would have written:
 viewer and the summary image show it in UTC. A report written before this
 change keeps showing only its length. A past report is still not reproducible,
 so the archive still needs its backup.
+
+### Pruning old reports
+
+The archive grows by one directory a day. `prune` removes old reports when you
+run it, and never on its own:
+
+```sh
+python cli.py prune                                              # list what would be deleted
+python cli.py prune --apply                                      # delete it
+python cli.py prune --keep-days 180 --apply                      # keep 180 days instead of 90
+python cli.py prune --keep-days 180 --data-dir /path/to/reports  # another archive
+```
+
+`--keep-days N` keeps the most recent `N` calendar days, today included, and
+defaults to `90`. Days are counted on the host's local calendar, read once
+when the command starts: a report dated `d` is old when today less `d` is at
+least `N` days. With the default on 2026-12-02, 2026-09-03 and earlier are old
+and 2026-09-04 onwards is kept. With `--keep-days 1` only yesterday and earlier
+are old. A date after today is always kept. The file times, `generated_at` and
+the collection window of a report play no part, and neither do gaps between
+stored dates. `--keep-days` must be a positive whole number. `0`, a negative
+number or anything else is refused with exit status `2`. A number too large for
+any date simply keeps everything.
+
+Without `--apply` the command prints the archive, the days kept and the old
+reports, oldest first, with their number, and changes nothing. With `--apply`
+it deletes the date directory of each, with everything in it, prints each
+date it deleted and the total, and exits `0`, as it does when nothing is old.
+`--data-dir` and `--verbose` work as for every other command.
+
+Only a real date directory directly under `DATA_DIR`, holding a `report.json`
+that is a regular file the viewer can read, counts as a report. A corrupt or
+mismatched report, a staging or backup directory, `.gitkeep`, a file, a symbolic
+link, a directory whose `report.json` is a link, a mount point and any other
+entry are left alone, and no link is followed, so nothing outside the archive is
+touched.
+
+An archive that does not exist, is not a directory or cannot be read, and a
+deletion that fails, are logged as errors and end the command with exit status
+`1`. Deletion stops at the first failure and says which reports were already
+deleted. A report that changed after it was listed is not deleted. The directory
+that failed may be partly deleted, and nothing deleted is restored.
+
+Deletion cannot be undone, and collecting a date again does not bring its report
+back, so back up what must be kept first. Do not run `prune` while `run`,
+`demo`, `render` or another `prune` writes to the same archive: nothing locks
+against it. The viewer keeps serving during a prune, and answers a deleted
+date as it answers any date never stored. `prune` calls no API, makes no
+network request and needs no setting other than `DATA_DIR`.
 
 ### Overriding a setting for one run
 
@@ -747,7 +799,7 @@ depends on a run having succeeded.
 | Code | Meaning |
 |---|---|
 | `0` | The command completed. `--help` and `--version` also end here |
-| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, or a setting holds a value no backend can serve |
+| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a setting holds a value no backend can serve, or `prune` could not read the archive or delete a report |
 | `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was spent |
 
 `deploy/ai-digest.cron` redirects both stdout and stderr into
@@ -856,8 +908,9 @@ python -m unittest discover -s tests -p "test_c*.py"             # modules match
 | `test_collectors.py` | arXiv and RSS collection, look back window and the window a caller fixes, the arXiv submission date search of a past date, partial source failures |
 | `test_dedup.py` | title normalization and duplicate removal |
 | `test_transport.py` | the shared HTTPS-only request target and its redirect boundary |
-| `test_storage.py` | report persistence, corrupt report handling, date validation, path traversal refusal |
+| `test_storage.py` | report persistence, corrupt report handling, date validation, path traversal refusal, the reports prune may select and remove |
 | `test_report_publication.py` | staged publication and failure-atomic report replacement across run, demo and render, and a past date collected again end to end |
+| `test_prune_command.py` | `prune`: its options, the calendar boundary, the preview, deletion, what is never deleted, links and mount points, archive and deletion failures, the setting scope, and an offline run with demo, list and the viewer |
 | `test_urls.py` | accepted URL schemes and neutralization of unsafe stored links |
 | `test_plain.py` | API free mechanical summarizer |
 | `test_anthropic_compat.py` | Claude tool use call and its response parsing |

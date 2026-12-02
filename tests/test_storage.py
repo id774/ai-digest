@@ -85,6 +85,18 @@
 #    - Read a recorded collection window at full precision only when its
 #      UTC start and end agree with lookback_hours, leaving the
 #      statistics unchanged.
+#    - Select prunable reports by calendar age, oldest first, skipping
+#      what is not a real, readable report, and remove one whole without
+#      following links, refusing a link, a mount point told apart by
+#      device or inode, a changed or a missing report, and raising for
+#      a missing or file archive and for a mount state that cannot be
+#      examined.
+#    - Keep reading an unreadable report.json as no report in
+#      load_report() and the viewer, while prunable_dates() raises,
+#      naming the date.
+#    - Keep load_report() reading a missing, non-regular, corrupt,
+#      dangling, looping or unstattable report.json as no report, and a
+#      regular or linked one as before.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
@@ -92,7 +104,7 @@
 #
 #  Version History:
 #  v1.6 2026-12-02
-#       Cover reading the recorded UTC collection window of a report.
+#       Cover stored UTC collection windows and safe pruning of old reports.
 #  v1.5 2026-11-11
 #       Keep the absolute-path rejection test artifact inside its own workspace.
 #  v1.4 2026-11-07
@@ -116,11 +128,13 @@ import os
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from unittest import mock
 
 from ai_digest import Topic
 from ai_digest import storage
-from ai_digest.storage import (ReportPublicationError, copy_existing_report,
+from ai_digest.storage import (REPORT_FILENAME, ReportPublicationError,
+                               copy_existing_report,
                                is_valid_date, list_dates, load_report,
                                publication_workspace, report_dir,
                                report_local_asset_path, save_report,
@@ -822,6 +836,227 @@ class StoredCollectionWindowTest(unittest.TestCase):
                 self.assertIsNone(storage.stored_collection_window(stats))
                 self.assertEqual(kept, stats)
         self.assertIsNone(storage.stored_collection_window({}))
+
+
+class PruneStorageTest(unittest.TestCase):
+    """
+    prunable_dates() returns only real, readable reports at least
+    keep_days old, oldest first, and remove_report() removes one whole
+    directory without following a link, refusing anything else.
+    """
+
+    TODAY = datetime(2026, 12, 2).date()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data = os.path.join(self.temp.name, "data")
+        self.outside = os.path.join(self.temp.name, "outside")
+        os.makedirs(self.outside)
+        self.sentinel = os.path.join(self.outside, "sentinel.txt")
+        with open(self.sentinel, "wb") as handle:
+            handle.write(b"keep")
+
+    def store(self, day):
+        topic = Topic(category="c", title="t", bullets=["a", "b"],
+                      sources=[{"title": "s", "url": "https://x.test/"}])
+        return os.path.dirname(save_report(self.data, day, [topic], {}))
+
+    def test_selects_by_calendar_age_oldest_first(self):
+        for day in ("2026-12-03", "2026-09-04", "2026-09-02", "2026-09-03"):
+            self.store(day)
+
+        self.assertEqual(["2026-09-02", "2026-09-03"],
+                         storage.prunable_dates(self.data, self.TODAY, 90))
+        self.assertEqual(["2026-09-02", "2026-09-03", "2026-09-04"],
+                         storage.prunable_dates(self.data, self.TODAY, 1))
+        self.assertEqual([], storage.prunable_dates(self.data, self.TODAY,
+                                                    10 ** 100))
+
+    def test_skips_what_is_not_a_report(self):
+        self.store("2026-01-01")
+        os.makedirs(os.path.join(self.data, "2026-01-02"))
+        with open(os.path.join(self.data, "2026-01-03"), "wb") as handle:
+            handle.write(b"file")
+        os.makedirs(os.path.join(self.data, "2026-01-04"))
+        with open(os.path.join(self.data, "2026-01-04", REPORT_FILENAME),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{")
+        os.symlink(self.store("2026-01-05"),
+                   os.path.join(self.data, "2026-01-06"))
+        os.makedirs(os.path.join(self.data, "2026-01-07"))
+        os.symlink(os.path.join(self.data, "2026-01-05", REPORT_FILENAME),
+                   os.path.join(self.data, "2026-01-07", REPORT_FILENAME))
+        os.makedirs(os.path.join(self.data, ".ai-digest-staging-x"))
+
+        self.assertEqual(["2026-01-01", "2026-01-05"],
+                         storage.prunable_dates(self.data, self.TODAY, 90))
+
+    def test_removes_a_report_without_following_its_links(self):
+        directory = self.store("2026-01-01")
+        os.symlink(self.sentinel, os.path.join(directory, "link.png"))
+        os.symlink(self.outside, os.path.join(directory, "linkdir"))
+
+        storage.remove_report(self.data, "2026-01-01")
+
+        self.assertFalse(os.path.lexists(directory))
+        with open(self.sentinel, "rb") as handle:
+            self.assertEqual(b"keep", handle.read())
+
+    def test_refuses_what_no_longer_reads_as_a_report(self):
+        target = self.store("2026-01-05")
+        os.symlink(target, os.path.join(self.data, "2026-01-06"))
+        broken = self.store("2026-01-08")
+        with open(os.path.join(broken, REPORT_FILENAME), "w",
+                  encoding="utf-8") as handle:
+            handle.write("{")
+        for day in ("2026-01-06", "2026-01-08", "2026-01-09", "../outside"):
+            with self.subTest(day=day):
+                with self.assertRaises(RuntimeError):
+                    storage.remove_report(self.data, day)
+        self.assertTrue(os.path.isdir(target))
+        self.assertTrue(os.path.islink(os.path.join(self.data, "2026-01-06")))
+        self.assertTrue(os.path.isdir(broken))
+        self.assertTrue(os.path.isfile(self.sentinel))
+
+    def test_refuses_a_mount_point(self):
+        # Nothing is mounted: lstat() reports the date directory on
+        # another device than the archive, or with the archive's inode,
+        # which is what tells a mount point apart.
+        directory = os.path.realpath(self.store("2026-01-01"))
+        root = os.path.realpath(self.data)
+        real_lstat = os.lstat
+        for field in (2, 1):
+            def fake_lstat(path, *args, field=field, **kwargs):
+                result = real_lstat(path, *args, **kwargs)
+                if os.fspath(path) != directory:
+                    return result
+                fields = list(result[:10])
+                parent = real_lstat(root)
+                fields[field] = (parent.st_dev + 1 if field == 2
+                                 else parent.st_ino)
+                return os.stat_result(fields)
+            with self.subTest(field=field), \
+                    mock.patch.object(storage.os, "lstat",
+                                      side_effect=fake_lstat):
+                self.assertEqual([], storage.prunable_dates(
+                    self.data, self.TODAY, 90))
+                with self.assertRaises(RuntimeError):
+                    storage.remove_report(self.data, "2026-01-01")
+            self.assertTrue(os.path.isdir(directory))
+        self.assertEqual(["2026-01-01"], storage.prunable_dates(
+            self.data, self.TODAY, 90))
+
+    def test_an_unknown_mount_state_raises(self):
+        self.store("2026-01-01")
+        root = os.path.realpath(self.data)
+        directory = os.path.join(root, "2026-01-01")
+        real_lstat = os.lstat
+        seen = []
+
+        def fake_lstat(path, *args, **kwargs):
+            path_text = os.fspath(path)
+            if path_text == directory:
+                seen.append(path_text)
+            elif path_text == root and seen:
+                raise OSError(5, "Input/output error")
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(storage.os, "lstat", side_effect=fake_lstat):
+            with self.assertRaisesRegex(OSError, "2026-01-01.*Input/output"):
+                storage.prunable_dates(self.data, self.TODAY, 90)
+        self.assertTrue(os.path.isdir(directory))
+
+    def test_load_report_still_reads_an_unreadable_report_as_none(self):
+        directory = self.store("2026-01-01")
+        path = os.path.join(directory, REPORT_FILENAME)
+        real_open = open
+
+        class Unreadable:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exception):
+                return False
+
+            def read(self, *_args):
+                raise OSError("read failure")
+
+        def failing(kind):
+            def fake_open(name, *args, **kwargs):
+                if name == path:
+                    if kind == "open":
+                        raise PermissionError("denied")
+                    return Unreadable()
+                return real_open(name, *args, **kwargs)
+            return fake_open
+
+        viewer = _load_viewer(self.data)
+        client = viewer.app.test_client()
+        for kind in ("open", "read"):
+            with self.subTest(kind=kind), \
+                    mock.patch.object(storage, "open", create=True,
+                                      side_effect=failing(kind)):
+                self.assertIsNone(load_report(self.data, "2026-01-01"))
+                self.assertEqual(
+                    404, client.get("/reports/2026-01-01").status_code)
+                with self.assertRaisesRegex(OSError, "2026-01-01"):
+                    storage.prunable_dates(self.data, self.TODAY, 90)
+        self.assertIsNotNone(load_report(self.data, "2026-01-01"))
+        self.assertEqual(200, client.get("/reports/2026-01-01").status_code)
+
+    def test_load_report_keeps_its_contract_for_every_kind_of_file(self):
+        good = self.store("2026-01-01")
+        good_json = os.path.join(good, REPORT_FILENAME)
+        os.makedirs(os.path.join(self.data, "2026-01-02", REPORT_FILENAME))
+        os.makedirs(os.path.join(self.data, "2026-01-03"))
+        with open(os.path.join(self.data, "2026-01-03", REPORT_FILENAME),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{")
+        os.makedirs(os.path.join(self.data, "2026-01-04"))
+        linked = self.store("2026-01-05")
+        os.rename(os.path.join(linked, REPORT_FILENAME),
+                  os.path.join(self.outside, REPORT_FILENAME))
+        os.symlink(os.path.join(self.outside, REPORT_FILENAME),
+                   os.path.join(linked, REPORT_FILENAME))
+        os.makedirs(os.path.join(self.data, "2026-01-06"))
+        os.symlink(os.path.join(self.temp.name, "nowhere"),
+                   os.path.join(self.data, "2026-01-06", REPORT_FILENAME))
+        os.makedirs(os.path.join(self.data, "2026-01-07"))
+        loop = os.path.join(self.data, "2026-01-07", REPORT_FILENAME)
+        os.symlink(loop, loop)
+
+        self.assertIsNotNone(load_report(self.data, "2026-01-01"))
+        for day in ("2026-01-02", "2026-01-03", "2026-01-04", "2026-01-06",
+                    "2026-01-07", "2026-01-08"):
+            with self.subTest(day=day):
+                self.assertIsNone(load_report(self.data, day))
+        # A linked report.json is read through the link, as it was
+        # before. Only prune refuses it, by lstat().
+        self.assertIsNotNone(load_report(self.data, "2026-01-05"))
+        self.assertNotIn("2026-01-05", storage.prunable_dates(
+            self.data, self.TODAY, 90))
+        real_stat = os.stat
+        for error in (OSError(5, "Input/output error"),
+                      PermissionError(13, "Permission denied")):
+            def fake_stat(path, *args, error=error, **kwargs):
+                if os.fspath(path) == good_json:
+                    raise error
+                return real_stat(path, *args, **kwargs)
+            with self.subTest(error=error), \
+                    mock.patch.object(storage.os, "stat",
+                                      side_effect=fake_stat):
+                self.assertIsNone(load_report(self.data, "2026-01-01"))
+        self.assertIsNotNone(load_report(self.data, "2026-01-01"))
+
+    def test_a_missing_or_file_archive_raises(self):
+        afile = os.path.join(self.temp.name, "afile")
+        with open(afile, "wb") as handle:
+            handle.write(b"x")
+        for path in (os.path.join(self.temp.name, "missing"), afile):
+            with self.subTest(path=path):
+                with self.assertRaises(OSError):
+                    storage.prunable_dates(path, self.TODAY, 90)
 
 
 if __name__ == "__main__":

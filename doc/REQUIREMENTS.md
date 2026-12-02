@@ -574,7 +574,9 @@ of the following is a central requirement:
 - keyword search over past reports,
 - long term statistical analysis over a fixed category scheme,
 - complete audit or reproduction of the model's reasoning,
-- making the report sufficient so that the original need not be read.
+- making the report sufficient so that the original need not be read,
+- removing old reports automatically or on a schedule, or enforcing a
+  retention period: removal happens only when an operator asks for it.
 
 **What is stored is that day's reading**, and the archive is a sequence of those
 days.
@@ -674,6 +676,48 @@ they publish and a model's answer is not deterministic, so a day that must be
 kept is kept by backing up the generated data itself, not by planning to rebuild
 it later.
 
+**Old reports are removed only when an operator asks.** Over a long time the
+archive grows, taking disk space and lengthening the report index, so the batch
+offers a manual way to remove reports by age. It is an operation an operator
+chooses to run, not a retention period the application enforces.
+
+- **Input.** The number of calendar days to keep, ninety by default, a positive
+  whole number, and the archive, chosen as every other command chooses it. No
+  new setting, environment variable or confirmation prompt is added.
+- **What is old.** The host's local date is read once, when the command starts.
+  A report dated `d` is old when the host's date less `d` is at least the days
+  kept, so the most recent days, today included, and any later date are kept.
+  The age of a file, the time a report was generated and the period it
+  collected play no part, and neither do gaps between stored dates.
+- **What is a report.** Only a real date directory directly under the archive,
+  named with a real calendar date, holding a `report.json` that is a regular
+  file and that the stored report reader accepts, in any format it accepts.
+  Anything else — a corrupt or mismatched report, a staging or backup directory,
+  a file, a symbolic link, a directory whose `report.json` is a link, or a mount
+  point — is left alone, and no link is followed.
+- **Preview first.** Without an explicit request to remove, the command lists
+  the archive, the days kept and the old reports, oldest first, with their
+  number, and changes nothing. With it, every old report is chosen first, then
+  each is checked again and its whole date directory removed, and the command
+  says which were removed and how many.
+- **Success.** Nothing to remove, a preview and a complete removal all succeed.
+  Running it again after a removal succeeds with nothing to remove.
+- **Failure.** An archive that is missing, is not a directory or cannot be
+  read, an entry that cannot be examined, and a failed removal end the command
+  with exit status `1` and an error naming the cause. Removal stops at the first
+  failure, after saying which reports were already removed. A report that
+  changed after it was listed is not removed. A directory whose removal failed
+  may be partly removed, and nothing removed is restored. A value of days that
+  is not a positive whole number is refused by the command line with exit
+  status `2`.
+- **What stays as it is.** No endpoint, network, credential, font or batch
+  setting is needed, and none can stop it. Every other command, the archive
+  format and the viewer stay as they are, and the viewer treats a removed date
+  as it treats any date that was never stored. It must not run while another
+  command writes to the same archive, which is a condition of operation rather
+  than something the command enforces. A removed report cannot be rebuilt by
+  collecting its date again, so what must be kept is backed up first.
+
 ## 25. Tests
 
 The suite runs offline: no network, no credential, no local configuration file,
@@ -729,3 +773,9 @@ like is not a property of where its material came from.**
 17. A link, request target, redirect or image URL that carries URL credentials
     (userinfo) is neither collected, requested nor published, and no log line
     or error message quotes it.
+18. Asked to remove old reports, the batch lists the stored reports older than
+    the days kept, ninety by default, oldest first, and changes nothing unless
+    removal is asked for explicitly. It then removes those date directories
+    whole and nothing else, exits `0` when there is nothing to remove, and
+    exits `1`, naming what it already removed, when the archive cannot be read
+    or a removal fails.
