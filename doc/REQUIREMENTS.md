@@ -199,34 +199,60 @@ articles in the feed. The application does not invent a title.
 
 Only material published inside a **look back window** is kept — twenty four
 hours by default, and configurable, because a quiet weekend is answered by
-widening the window rather than by waiting. The window reaches back from the
-time the collector starts and never forward: an entry dated after that time
-is not kept, while one dated exactly at that time or exactly at the far edge
-of the window is.
+widening the window rather than by waiting. The window reaches back from its
+end and never forward. The end of an ordinary run is the moment the run
+starts: an entry dated after it is not kept, while one dated exactly at it or
+exactly at the far edge of the window is.
+
+**The report date selects the window.** A run reads the host's clock once, and
+takes from that one reading both the host's local calendar date and the moment
+it starts. With no explicit date, or with the host's current date, the report
+is filed under that date and the window ends at the moment the run starts,
+inclusive. With an earlier date, the report is filed under that date and the
+window ends at the midnight after it in the host's local time zone, exclusive,
+so that a day lost to a failure that lasted past midnight can be collected
+again once the failure is resolved. A date after the host's current date is
+refused before anything is collected. The start of the window is its end less
+the configured number of hours, in real elapsed time, and is inclusive. The
+midnight is the one the host's time zone has on that date, with the offset in
+effect then: when it occurs twice the earlier one is the end, and when a change
+of offset skips it the first instant after the change is. A date the host's
+calendar skipped, or a boundary that cannot be represented, is refused rather
+than guessed. The date and the window, once decided, hold for the whole run
+however long it takes.
+
+Collecting a date again is not reproducing it. A feed offers only what it
+still lists, arXiv still returns at most its configured number of papers per
+category, the model answers anew, and the report records when it was actually
+generated. The previous report of that date is replaced as a whole only when
+the new one is complete.
 
 A collection window must be a positive whole number of hours and must not
 extend before the earliest representable UTC datetime when subtracted from
-the current UTC time. An effective setting outside that range is refused
+the end of the window. An effective setting outside that range is refused
 before collection or summarization, with exit status 1 for a configuration
 error or 2 for an invalid command-line option. Rendering a stored report does
 not perform that subtraction and retains its positive-integer check.
 
 **The configured window must be applied consistently.** It governs the actual
 collection, what the model is told it is looking at, what the HTML says, what
-the summary image announces, and what the stored statistics record. A report
-that announces one window and was built from another is wrong even when every
-figure in it is right.
+the summary image announces, and what the stored statistics record. Every
+source is held to the same start and end, and a run records both in UTC, so
+that what it announces names the period itself rather than the hours before
+the moment it is read. A report that announces one window and was built from
+another is wrong even when every figure in it is right.
 
 **Publication timestamps must be interpreted correctly**, and the host's local
 time zone must not silently shorten or lengthen the window. "The last N hours"
 must mean N hours on every host.
 
-**The date a report is filed under is a different question from the window it
-covers.** An unattended run with no explicit date names the archive directory
-after the host's own local calendar date — the day cron actually started it
-on — not UTC's, which could otherwise file it a day early or a day late
-around the date boundary. The window collected, and what the stored statistics
-record as generated, stay UTC-based regardless.
+**The report date is the host's local calendar date.** An unattended run with
+no explicit date names the archive directory after the host's own local
+calendar date — the day cron actually started it on — not UTC's, which could
+otherwise file it a day early or a day late around the date boundary. Whether
+an explicit date is today, past or future is decided on that same calendar.
+The window collected, and what the stored statistics record as generated, are
+held and recorded in UTC regardless.
 
 **arXiv does not announce on weekends.** A run on a Saturday or a Sunday
 routinely collects no papers at all. That is an ordinary state and must not look
@@ -529,7 +555,10 @@ name the cause.
 
 Each run records how many items were collected, how many remained after
 deduplication, how many topics were produced, the model label used for the run
-(`plain` when no model is used), and when it was generated.
+(`plain` when no model is used), the length of its window and its start and
+end in UTC, and when it was generated. A report stored before the start and
+end were recorded is still read, and shows only the length it holds: neither
+instant is inferred for it.
 
 **Full auditability is not a goal.** Why each candidate was accepted or
 rejected, and how the model reached its ranking, are not reconstructed or
@@ -630,7 +659,10 @@ Further rules follow from rendering other people's text in a browser:
   traversal attempt is. A date arriving from a URL is validated before it names
   anything on disk, and a value that fails is refused rather than repaired.
   An explicit date given to the batch is rejected before any work begins,
-  not once collection or an API request is already underway.
+  not once collection or an API request is already underway. A date given to
+  `run` must not be after the host's current date, since that window has not
+  happened yet. The demo and the re-rendering of a stored report take any real
+  date.
 
 ## 24. Operation
 
@@ -677,6 +709,9 @@ like is not a property of where its material came from.**
 7. The configured window is the one applied, named in the request, shown in the
    HTML and the image, and recorded in the statistics.
 8. The window means the same number of hours regardless of the host's time zone.
+   A past report date collects the hours before the midnight after it on the
+   host's calendar, a future one is refused, and today or no date collects the
+   hours before the run.
 9. A misconfigured endpoint stops the run before anything is collected, and a
    setting from before a rename is refused by name.
 10. The viewer serves the whole archive with no credential and no outbound

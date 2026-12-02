@@ -114,8 +114,10 @@
 #      item must be an absolute HTTPS URL. Blank disables news-feed
 #      collection.
 #  - LOOKBACK_HOURS
-#      Age limit, in hours, of collected entries. For run, the window
-#      must not extend before the earliest representable UTC datetime.
+#      Length, in hours, of the collection window, counted back from
+#      the end of the window: the start of the run, or midnight after
+#      a past --date. For run, the window must not extend before the
+#      earliest representable UTC datetime.
 #  - MAX_TOPICS
 #      Maximum number of topics rendered in one daily report. Limited to
 #      1 through MAX_REPORT_TOPICS (6), the number of cards the fixed
@@ -146,6 +148,9 @@
 #      TCP port used by the development server and by gunicorn.
 #
 #  Version History:
+#  v2.6 2026-12-02
+#       Bound LOOKBACK_HOURS by the end of the selected collection window,
+#       which for a past report date is midnight after that date.
 #  v2.5 2026-11-15
 #       Reject LOOKBACK_HOURS outside the UTC datetime range, an incompatible
 #       change to accepted collection windows.
@@ -274,8 +279,8 @@ LEGACY_BACKENDS = {
 MAX_REPORT_TOPICS = 6
 
 # Earliest instant a timezone-aware UTC datetime can represent. The
-# collectors subtract LOOKBACK_HOURS from the current UTC time, and a
-# result before this instant raises OverflowError instead of a window.
+# collection window subtracts LOOKBACK_HOURS from its end, and a result
+# before this instant raises OverflowError instead of a window.
 EARLIEST_UTC_DATETIME = datetime.min.replace(tzinfo=timezone.utc)
 
 # Why the maximum of a collection window is what it is, quoted by the
@@ -333,18 +338,25 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def max_lookback_hours() -> int:
+def max_lookback_hours(end: Optional[datetime] = None) -> int:
     """
-    Return the largest collection window, in whole hours, for this moment.
+    Return the largest collection window, in whole hours, ending at end.
 
-    It is the number of whole hours between the current UTC time and
-    EARLIEST_UTC_DATETIME, computed by integer division of timedeltas, so
-    no float is rounded and no timedelta is built from the value being
-    checked. The current time is read on every call rather than at
-    import, and shared by the 'run' loader and the --lookback-hours
-    option, so both refuse the same values.
+    It is the number of whole hours between end, the current UTC time
+    when end is None, and EARLIEST_UTC_DATETIME, computed by integer
+    division of timedeltas, so no float is rounded and no timedelta is
+    built from the value being checked. The current time is read on
+    every call rather than at import, and shared by the 'run' loader
+    and the --lookback-hours option, so both refuse the same values.
+
+    Args:
+        end: Aware end of the collection window. A past report date
+            ends its window before the current time, which lowers the
+            bound accordingly.
     """
-    return (_utc_now() - EARLIEST_UTC_DATETIME) // timedelta(hours=1)
+    if end is None:
+        end = _utc_now()
+    return (end - EARLIEST_UTC_DATETIME) // timedelta(hours=1)
 
 
 def validated_news_feed_urls(urls: List[str]) -> List[str]:
@@ -761,6 +773,22 @@ class Config:
     def validate_news_feed_urls(self) -> None:
         """ Raise when a configured news feed is not an HTTPS target. """
         validated_news_feed_urls(self.news_feed_urls)
+
+    def validate_lookback_window(self, end: datetime) -> None:
+        """
+        Refuse a LOOKBACK_HOURS that cannot be subtracted from end.
+
+        The loader bounds the setting by the current time, which is the
+        end of an ordinary run. A past report date ends its window at
+        the midnight after that date instead, so the effective value is
+        checked again against that end before anything is collected,
+        with the message the loader gives for the same fault.
+        """
+        maximum = max_lookback_hours(end)
+        if self.lookback_hours > maximum:
+            raise RuntimeError(
+                "LOOKBACK_HOURS is above {0}; expected {0} or less, "
+                "because {1}.".format(maximum, LOOKBACK_HOURS_RANGE))
 
 
 def _refuse_legacy_variables(env: Dict[str, str]) -> None:

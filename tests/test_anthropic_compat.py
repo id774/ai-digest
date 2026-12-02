@@ -70,12 +70,16 @@
 #    - Require 2 to 4 usable bullets, capping 5 or more at 4.
 #    - Ignore an out-of-range source index and drop a topic left with none.
 #    - Yield an empty list when every topic is invalid.
+#    - Name the UTC start and end of a recorded window in the prompt, with
+#      no hours before now, and pass the window through summarize().
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Standard library only (the anthropic package is stubbed, never imported)
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Cover the UTC start and end of the collection window in the prompt.
 #  v1.2 2026-11-01
 #       Cover the paper and news candidate selection and its use by both
 #       the prompt and citation restoration.
@@ -92,6 +96,7 @@ import os
 import sys
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import config
@@ -344,6 +349,37 @@ class PromptWindowTest(unittest.TestCase):
 
         request = client.messages.create.call_args.kwargs
         self.assertIn("過去 72 時間", request["messages"][0]["content"])
+
+    def test_names_the_utc_start_and_end_of_a_recorded_window(self):
+        tokyo = timezone(timedelta(hours=9))
+        window = (datetime(2026, 12, 2, 0, 0, 0, 250000, tzinfo=tokyo),
+                  datetime(2026, 12, 3, 0, 0, 0, 250000, tzinfo=tokyo))
+        prompt = summarizer.build_prompt([self.entry()], 6, 24, window)
+
+        self.assertIn("以下は2026-12-01 15:00:00 UTC から "
+                      "2026-12-02 15:00:00 UTC まで（24 時間）に公開された",
+                      prompt)
+        self.assertNotIn("過去", prompt)
+
+    def test_summarize_passes_the_recorded_window_through(self):
+        client = mock.Mock()
+        client.messages.create.return_value = types.SimpleNamespace(
+            content=[types.SimpleNamespace(type="tool_use",
+                                           name="build_report",
+                                           input={"topics": []})],
+            stop_reason="tool_use", usage=None, id="m-1", model="m")
+        window = (datetime(2026, 11, 30, 15, tzinfo=timezone.utc),
+                  datetime(2026, 12, 2, 15, tzinfo=timezone.utc))
+        with mock.patch.object(summarizer, "_build_client",
+                               return_value=client):
+            summarizer.summarize([self.entry()], api_key="k", model="m",
+                                 max_topics=6, lookback_hours=48,
+                                 window=window)
+
+        content = client.messages.create.call_args.kwargs[
+            "messages"][0]["content"]
+        self.assertIn("2026-11-30 15:00:00 UTC から 2026-12-02 15:00:00 UTC "
+                      "まで（48 時間）", content)
 
 
 def _make(kind, count):

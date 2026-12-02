@@ -1,6 +1,11 @@
 ai-digest Repository Version History
 ====================================
 
+v1.3.1 (Release Date: TBD)
+--------------------------
+- Use --date to select the collection period as well as the report date,
+  an incompatible change that enables regeneration of past reports.
+
 v1.3 (2026-11-24)
 -----------------
 - Broaden default arXiv categories and RSS feeds for AI coverage, which is an

@@ -237,19 +237,38 @@ legacy link of that kind renders as no link.
 
 Parsed publication timestamps are read as **UTC**, which is what the feed parser
 returns, and compared against a UTC window derived from the configured one.
-Each collector takes one collection reference time `T` when it starts and keeps
-an entry only when `T - LOOKBACK_HOURS <= published <= T`: an entry dated after
-`T` is outside the window, and both edges are inside it. An entry rejected for
-being in the future is counted with the others outside the window and does not
-stop the scan of the rest of its source. An entry whose parsed time a
-`datetime` cannot represent, such as year 0 or 10000, is dropped alone with a
-warning naming no URL: it neither fails its source nor counts as outside the
-window. Neither collector consults the host's local time zone, so the window is
-the same number of hours on every host.
+The batch fixes the end of the window `E` once, before the first collector
+starts, and hands the same `E` and the same inclusion rule to both, so neither
+window drifts with the moment its collector happens to start. An ordinary run,
+without `--date` or with today's date, ends at the moment the run started and
+keeps an entry when `E - LOOKBACK_HOURS <= published <= E`. A past `--date`
+ends at the midnight after that date and keeps an entry when
+`E - LOOKBACK_HOURS <= published < E`. The start is always inside the window.
+An entry dated at or after the end it is denied is counted with the others
+outside the window and does not stop the scan of the rest of its source. An
+entry whose parsed time a `datetime` cannot represent, such as year 0 or 10000,
+is dropped alone with a warning naming no URL: it neither fails its source nor
+counts as outside the window. The comparison itself never consults the host's
+local time zone, so the window is the same number of real hours on every host.
+Only where the end of a past date's window lies depends on the host's calendar,
+as section 14 describes. A collector called without `E` takes the current UTC
+time, as it always did.
 
-The same setting travels onward — into the prompt, the HTML, the summary image
-and the stored statistics — so the window that was applied and the window that
-is announced cannot drift apart.
+arXiv keeps its request for an ordinary run: the bare category, from the first
+position, `ARXIV_MAX_RESULTS` papers sorted by submission date in descending
+order. For a past date the category is combined with
+`submittedDate:[YYYYMMDDHHMM TO YYYYMMDDHHMM]`, which the API reads in whole UTC
+minutes: the start is rounded down and the end up, so that rounding only widens
+the search and never loses an instant of the window, and the exact window is
+applied to what comes back. A response that ignores the range is filtered all
+the same. The per-category limit, the absence of paging, the three-second
+spacing and the HTTP 429 retries are unchanged, so a busy past day can still
+exceed what one request returns. A feed is read in whatever order it lists its
+items, so a past date is limited to what the publisher still lists.
+
+The same window travels onward — its start, end and length into the prompt, the
+HTML, the summary image and the stored statistics — so the window that was
+applied and the window that is announced cannot drift apart.
 
 ## 7. Mechanical deduplication
 
@@ -340,7 +359,8 @@ The tool schema requires the following fields per topic:
 
 The prompt names the configured window and the configured topic count, because a
 prompt announcing a window the request does not carry describes material the
-model cannot see.
+model cannot see. A run names the window by its UTC start and end together with
+its length, so a past date is never described as the hours before now.
 
 ### Compatibility settings
 
@@ -573,6 +593,8 @@ from it and are kept in the same directory.
     "topics": 6,
     "model": "...",
     "lookback_hours": 24,
+    "collection_start": "2026-07-24T21:30:13.418052+00:00",
+    "collection_end": "2026-07-25T21:30:13.418052+00:00",
     "generated_at": "2026-07-25T21:30:14+00:00"
   }
 }
@@ -580,6 +602,17 @@ from it and are kept in the same directory.
 
 `stats.model` records how a report was produced — a model name, `plain`, or
 `demo` — which lets all three kinds of day sit in one archive as one format.
+
+`stats.collection_start` and `stats.collection_end` are the UTC start and end of
+the window a run collected, ISO 8601 with the precision they were taken at, and
+`lookback_hours` is the real time between them. `generated_at` is when the
+report was built, never derived from them nor from the date it is filed under. A
+demo report records neither instant. A report stored before they existed is
+still read as it is, and nothing is added to it. `stored_collection_window()`
+returns the two instants only when both are UTC datetimes lying exactly
+`lookback_hours` apart, and returns nothing for a demo report or for anything
+else, so a missing, malformed or contradictory value falls back to showing the
+length alone, and no instant is ever inferred.
 
 The following properties of this module carry weight:
 
@@ -701,7 +734,13 @@ The HTML renderer uses the same templates as the viewer and copies the
 stylesheet beside the output. One flag decides whether asset URLs point at
 neighbouring files or at the viewer's routes. Autoescaping and the link filter
 are registered where the environment is created, and the viewer registers the
-same two on its own, so both escape by identical rules.
+same two on its own, so both escape by identical rules. The collection period
+is shown the same way: `collection_period()` is registered in both, and turns
+what `stored_collection_window()` vouches for into a line naming the UTC start,
+the UTC end and the length. The text names UTC rather than converting it, so it
+reads the same wherever the page is opened, and it stops at seconds while the
+stored values keep their precision. A report it does not vouch for shows no such
+line, and its statistics are listed as before.
 
 The summary image is drawn directly with Pillow rather than screenshotted from
 HTML, which is what keeps a browser out of the dependencies, at the cost of
@@ -712,6 +751,12 @@ metadata and a disclaimer. Legend entries are chosen before they are drawn, so a
 row too narrow for every category drops the trailing ones rather than the
 leading, most important ones. Three columns is why six topics fills the grid
 exactly.
+
+A report that records its window names it in the header as its UTC start and
+end with the length, in place of the scope sentence, which leaves the legend
+the room it had, and the footer's 対象期間 gives the length alone. A report that
+records only the length keeps the "過去 N 時間" texts it always had. Both
+texts are chosen in one place, so the header and the footer cannot disagree.
 
 A demo report has no collected window to announce — `stats.model == "demo"`
 is what names it one, not merely the absence of a numeric `lookback_hours`,
@@ -761,22 +806,52 @@ illustrating or writing anything, failing the command instead.
 `run`'s own implicit date, `--date` left out, is the host's local calendar
 date rather than UTC's: cron starts it on the host's own clock, and the two
 can name different days around the date boundary depending on how far the
-host's zone sits from UTC. Only which date directory an unattended run's
-report lands in follows local time. The collected window and `generated_at`
-stay UTC-based, unaffected by it.
+host's zone sits from UTC. The collected window and `generated_at` are held and
+recorded in UTC.
+
+For `run`, `parse_args()` then fixes the date and the end of the window from a
+single reading of the clock, so the two can never straddle a midnight between
+two readings:
+
+| `--date` | Report date | End of the window | End included |
+|---|---|---|---|
+| left out | the host's current date | the reading itself | yes |
+| the host's current date | that date | the reading itself | yes |
+| an earlier date | that date | the midnight after it on the host | no |
+| a later date | refused, usage and exit `2` | | |
+
+Whether a date is earlier, current or later is decided on the host's local
+calendar, never UTC's. The midnight after a past date is found from the offsets
+the host's time zone has around it, read through the standard library's local
+time conversion rather than the current offset: when it occurs twice the
+earlier instant is the end, and when a change of offset skips it the first
+instant after the change is. A date the host's calendar skipped, or a boundary
+that cannot be represented, is refused as an `argparse` error rather than
+guessed. The start is the end less `LOOKBACK_HOURS` of real time, so a day with
+a daylight saving change still spans the configured number of hours. An
+explicit `--lookback-hours` that cannot be subtracted from the end is refused by
+the parser too, with exit `2`. An effective `LOOKBACK_HOURS` from the
+environment or `.env` that cannot is a configuration error, exit `1`, before
+anything is collected, and one that `--lookback-hours` replaces is not read at
+all. The date and window, once fixed, hold for the rest of the run however long
+it takes, and `demo`, `render` and `list` never compute either.
 
 ### One run, in order
 
-1. **Validate the settings needed before collection** — the backend name
-   first. For the openai-compatible backend, whether the optional `openai`
+1. **Validate the settings needed before collection** — that the effective
+   `LOOKBACK_HOURS` fits before the end of the window, then the backend name.
+   For the openai-compatible backend, whether the optional `openai`
    package can even be imported, before spending a collection pass on a run
    that was always going to fail building its client. Then the credential,
    model, retry budget, output budget and timeout, and for the
    anthropic-compatible backend the three protocol options, then the
    effective `NEWS_FEED_URLS` as HTTPS targets. Nothing has been collected
    and no request spent at this point.
-2. **Collect**, papers then news, merged into one outcome.
-3. **Nothing collected?** Log which of the four cases it was, and fail.
+2. **Collect**, papers then news, both within the same window, merged into
+   one outcome. The date, the UTC start and end and the length are logged
+   once at `INFO` before the first request.
+3. **Nothing collected?** Log which of the four cases it was, naming the
+   window that was searched, and fail.
 4. **Some sources failed?** Warn, naming how many, and continue.
 5. **Deduplicate.**
 6. **Edit into topics** through the selected backend. Any exception — network,
@@ -807,7 +882,9 @@ and publishes the same way, which is why it costs nothing beyond redrawing
 and is the cheap way to try a layout change. The window it announces is read
 from the statistics the original run stored, not from the current
 configuration, so a rebuild does not relabel history, and a rebuild that
-fails leaves the stored report untouched.
+fails leaves the stored report untouched. The UTC start and end are named only
+as `stored_collection_window()` vouches for them, and an older report keeps
+showing its length.
 
 ### The sample
 
@@ -928,7 +1005,10 @@ things.
   the load instead of being silently replaced by the default. For collection,
   the maximum `LOOKBACK_HOURS` is the number of whole hours between the
   current UTC time and the earliest representable UTC datetime. The batch
-  loader and the `run` option parser use the same range calculation. `render`
+  loader and the `run` option parser use the same range calculation. A past
+  `--date` ends its window earlier, so the parser checks an explicit
+  `--lookback-hours` against that end as well, and `command_run()` checks the
+  effective value with `validate_lookback_window()` before collecting. `render`
   retains the positive-integer check because it only labels a report period.
   The command line option of a setting enforces the same range as its
   corresponding configuration value. Only the exit code differs, `2` from the
@@ -1103,7 +1183,10 @@ repository root as its own configuration source.
 `DATA_DIR` is the unit of history. Feeds change what they publish and a model's
 answer is not deterministic, so a past report cannot be assumed reproducible.
 Keeping a day means backing up the generated data rather than planning to
-regenerate it.
+regenerate it. `run --date` with a past date collects that day again from what
+the sources still offer, which recovers a day a failed run lost, but it does
+not restore the report an earlier run wrote, and it replaces that report when
+it succeeds.
 
 ## 21. Test design
 
@@ -1116,15 +1199,17 @@ the command line overrides, execution scope isolation, collection and partial
 failure, persistence and its refusals, report publication and its rollback on
 a same-date failure, link schemes, each of the three backends, the protocol
 options and the fallback chain, the output budget, the request timeout,
-scraping, the card's line breaking, the summary image legend, the window a
-rebuild announces, and the sample. A passing suite says nothing about the
+scraping, the card's line breaking, the summary image legend, the report date
+and window a run selects, their boundaries under fixed clocks and time zones,
+the window a rebuild announces, and the sample. A passing suite says nothing
+about the
 sources or the endpoint being reachable.
 
 ## 22. Mapping to the requirements
 
 | Requirement | Where it is met |
 |---|---|
-| §7 sources and the window | the two collectors. The window setting carried into prompt, HTML, image and statistics |
+| §7 sources and the window | the two collectors, given one window fixed from the report date in §14. Its start, end and length carried into prompt, HTML, image and statistics |
 | §7 time zone correctness | timestamps read as UTC, compared against a UTC cut-off |
 | §8 the daily process | the twelve ordered steps of §14, publishing the staged report only at the last-but-one step |
 | §9 citations | the index scheme and its restoration in §10 |

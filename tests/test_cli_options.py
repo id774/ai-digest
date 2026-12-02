@@ -68,12 +68,16 @@
 #    - Print only the package version number for -v and --version.
 #    - Log a --summarizer-base-url override by name with a redacted value,
 #      keeping the real value in the returned configuration.
+#    - Refuse a date after today for 'run' only, accepting it for 'demo'
+#      and 'render', and give no window to 'demo' and 'list'.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.8 2026-12-02
+#       Cover the future run --date refusal staying out of demo and render.
 #  v1.7 2026-11-15
 #       Cover look back window bounds, error status and override precedence.
 #  v1.6 2026-11-11
@@ -592,6 +596,28 @@ class ReportDateOptionTest(unittest.TestCase):
         args = cli.parse_args(["render", VALID_DATE])
 
         self.assertEqual(VALID_DATE, args.date)
+
+    def test_only_run_refuses_a_date_after_today(self):
+        # The refusal of a future date is run's, as the window it would
+        # collect has not happened yet. demo files its sample under any
+        # real date, and render reads whatever date is stored.
+        future = "2099-01-01"
+        self.assertEqual(2, refused(["run", "--date", future]))
+        self.assertEqual(future, cli.parse_args(
+            ["demo", "--date", future]).date)
+        self.assertEqual(future, cli.parse_args(["render", future]).date)
+        with mock.patch.object(config_module, "_dotenv_values",
+                               return_value={}), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(cli, "command_demo",
+                                  return_value=0) as demo, \
+                mock.patch.object(cli, "command_list",
+                                  return_value=0) as listing:
+            self.assertEqual(0, cli.main(["demo", "--date", future]))
+            self.assertEqual(0, cli.main(["list"]))
+        self.assertEqual(future, demo.call_args.args[0].date)
+        self.assertFalse(hasattr(demo.call_args.args[0], "window_end"))
+        self.assertFalse(hasattr(listing.call_args.args[0], "window_end"))
 
     def test_run_rejects_an_impossible_calendar_date(self):
         self.assertEqual(2, refused(["run", "--date", IMPOSSIBLE_DATE]))

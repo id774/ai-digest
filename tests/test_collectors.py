@@ -70,12 +70,27 @@
 #      the next one, when the cap is exceeded.
 #    - Skip an untitled RSS article and a credential-bearing citation
 #      without logging its URL, keeping the other articles of the feed.
+#    - Keep, in both collectors, the start of a window the caller fixes
+#      and the instant after it, drop the instant before it, keep its end
+#      for an ordinary run and drop it for a past date, whatever the
+#      collector's own clock reads, at the precision extracted.
+#    - Search a past date's arXiv window by submittedDate, rounded
+#      outward to whole UTC minutes, keep the bare category query of an
+#      ordinary run, and drop results a range was ignored for.
+#    - Keep the arXiv limit, start, spacing and HTTP 429 and 403 handling
+#      for a past date.
+#    - Keep only valid, unique articles inside a past window of an
+#      unordered feed, and read an empty feed without failing it.
+#    - Name the searched window when nothing was collected.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.6 2026-12-02
+#       Cover the window callers fix for both collectors and the arXiv
+#       submission date search of a past date.
 #  v1.5 2026-11-11
 #       Cover untitled RSS entries and private citation URLs without secret logs.
 #  v1.4 2026-11-08
@@ -100,6 +115,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qsl
 
 import cli
 from ai_digest import CollectionResult, transport
@@ -958,6 +974,296 @@ class EmptyCollectionMessageTest(unittest.TestCase):
         self.assertIn("3 of 4 sources answered", message)
         self.assertIn("the remaining 1 could not be read", message)
         self.assertIn("b: timed out", message)
+
+    def test_names_the_searched_window_instead_of_the_last_hours(self):
+        message = cli.describe_empty_collection(
+            CollectionResult(sources_total=2, items_seen=9,
+                             items_outside_window=9), 24,
+            "between 2026-12-01T15:00:00+00:00 and "
+            "2026-12-02T15:00:00+00:00")
+
+        self.assertIn("none of them published between "
+                      "2026-12-01T15:00:00+00:00 and "
+                      "2026-12-02T15:00:00+00:00", message)
+        self.assertNotIn("last 24 hours", message)
+
+
+# The window of 2026-12-02 on a host in Japan: 24 hours that end at the
+# midnight after that date, 2026-12-03 00:00 JST, written out in UTC.
+PAST_START = datetime(2026, 12, 1, 15, 0, 0, tzinfo=timezone.utc)
+PAST_END = datetime(2026, 12, 2, 15, 0, 0, tzinfo=timezone.utc)
+# The moment the collectors are made to believe it is: later than the
+# window, and on another day, so that a collector reading its own clock
+# instead of the end it is given would keep a different set.
+COLLECTOR_CLOCK = datetime(2026, 12, 3, 1, 47, 0, tzinfo=timezone.utc)
+ONE_SECOND = timedelta(seconds=1)
+
+
+def _boundary_entries(start, end):
+    """ Return entries just around both edges of a window, unordered. """
+    return [
+        _entry_at("https://example.test/after-end", end + ONE_SECOND),
+        _entry_at("https://example.test/before-start", start - ONE_SECOND),
+        _entry_at("https://example.test/at-start", start),
+        _entry_at("https://example.test/at-end", end),
+        _entry_at("https://example.test/after-start", start + ONE_SECOND),
+        _entry_at("https://example.test/before-end", end - ONE_SECOND),
+    ]
+
+
+def _collect_news_in(entries, end, inclusive, clock=COLLECTOR_CLOCK):
+    """ Run the news collector over entries with a given window end. """
+    parsed = SimpleNamespace(entries=entries,
+                             feed=SimpleNamespace(title="Feed"))
+    with mock.patch.object(news_rss, "_utc_now", return_value=clock), \
+            mock.patch.object(news_rss, "https_get"), \
+            mock.patch.object(news_rss, "read_capped_content",
+                              return_value=b""), \
+            mock.patch.object(news_rss.feedparser, "parse",
+                              return_value=parsed):
+        return news_rss.collect(["https://feed.test/rss"], 24, 15, "ua",
+                                end, inclusive)
+
+
+def _collect_arxiv_in(entries, end, inclusive, clock=COLLECTOR_CLOCK):
+    """ Run the arXiv collector over entries with a given window end. """
+    with mock.patch.object(arxiv, "_utc_now", return_value=clock), \
+            mock.patch.object(arxiv, "_fetch_category",
+                              return_value=(entries, "")) as fetch:
+        result = arxiv.collect(["cs.AI"], 10, 24, 15, "ua", end, inclusive)
+    return result, fetch
+
+
+class CallerWindowTest(unittest.TestCase):
+    """
+    Both collectors keep exactly the window the caller fixes: from
+    window_end less lookback_hours, inclusive, up to window_end, which
+    is inclusive for an ordinary run and exclusive for a past date.
+    """
+
+    def kept(self, result):
+        return sorted(entry.url for entry in result.entries)
+
+    def test_the_start_is_inclusive_in_both_collectors(self):
+        for inclusive in (True, False):
+            entries = _boundary_entries(PAST_START, PAST_END)
+            news = _collect_news_in(entries, PAST_END, inclusive)
+            papers, _ = _collect_arxiv_in(
+                sorted(entries, key=lambda item: item.published_parsed,
+                       reverse=True), PAST_END, inclusive)
+            for name, result in (("news", news), ("arxiv", papers)):
+                with self.subTest(source=name, inclusive=inclusive):
+                    urls = self.kept(result)
+                    self.assertIn("https://example.test/at-start", urls)
+                    self.assertIn("https://example.test/after-start", urls)
+                    self.assertNotIn("https://example.test/before-start",
+                                     urls)
+
+    def test_a_past_date_drops_the_end_and_an_ordinary_run_keeps_it(self):
+        expected = {
+            True: ["https://example.test/after-start",
+                   "https://example.test/at-end",
+                   "https://example.test/at-start",
+                   "https://example.test/before-end"],
+            False: ["https://example.test/after-start",
+                    "https://example.test/at-start",
+                    "https://example.test/before-end"],
+        }
+        for inclusive, urls in expected.items():
+            entries = _boundary_entries(PAST_START, PAST_END)
+            news = _collect_news_in(entries, PAST_END, inclusive)
+            papers, _ = _collect_arxiv_in(
+                sorted(entries, key=lambda item: item.published_parsed,
+                       reverse=True), PAST_END, inclusive)
+            for name, result in (("news", news), ("arxiv", papers)):
+                with self.subTest(source=name, inclusive=inclusive):
+                    self.assertEqual(urls, self.kept(result))
+                    # Everything else was seen and counted, not lost.
+                    self.assertEqual(6, result.items_seen)
+                    self.assertEqual(6 - len(urls),
+                                     result.items_outside_window)
+
+    def test_the_window_does_not_follow_the_collector_clock(self):
+        entries = _boundary_entries(PAST_START, PAST_END)
+        ordered = sorted(entries, key=lambda item: item.published_parsed,
+                         reverse=True)
+        clocks = (COLLECTOR_CLOCK, COLLECTOR_CLOCK + timedelta(hours=9),
+                  PAST_START - timedelta(days=3))
+        news = [self.kept(_collect_news_in(entries, PAST_END, False, clock))
+                for clock in clocks]
+        papers = [self.kept(_collect_arxiv_in(ordered, PAST_END, False,
+                                              clock)[0])
+                  for clock in clocks]
+
+        self.assertEqual(1, len({tuple(urls) for urls in news + papers}))
+
+    def test_the_timestamp_precision_is_kept(self):
+        moment = PAST_START + timedelta(hours=3, seconds=7)
+        result = _collect_news_in(
+            [_entry_at("https://example.test/a", moment)], PAST_END, False)
+
+        self.assertEqual(moment.isoformat(), result.entries[0].published)
+
+    def test_without_an_end_the_collector_clock_is_used_as_before(self):
+        entries = [_entry_at("https://example.test/now", COLLECTOR_CLOCK),
+                   _entry_at("https://example.test/later",
+                             COLLECTOR_CLOCK + ONE_SECOND)]
+        result = _collect_news_in(entries, None, True)
+
+        self.assertEqual(["https://example.test/now"], self.kept(result))
+
+
+class PastDateArxivQueryTest(unittest.TestCase):
+    """
+    A past date searches each arXiv category by the submittedDate range
+    of its window, rounded outward to whole UTC minutes, while an
+    ordinary run keeps the query it always sent.
+    """
+
+    def requested(self, start, end, category="cs.AI", max_results=60):
+        """ Return the decoded query string of one category request. """
+        parsed = SimpleNamespace(entries=[], bozo=0)
+        with mock.patch.object(arxiv, "https_get",
+                               return_value=_FakeHttpsResponse(b"<feed/>")
+                               ) as getter, \
+                mock.patch.object(arxiv.feedparser, "parse",
+                                  return_value=parsed):
+            arxiv._fetch_category(category, max_results, 15, "ua", start, end)
+        url = getter.call_args.args[0]
+        endpoint, _, query = url.partition("?")
+        return endpoint, dict(parse_qsl(query))
+
+    def test_a_past_date_adds_the_range_to_the_category(self):
+        endpoint, query = self.requested(PAST_START, PAST_END)
+
+        self.assertEqual("https://export.arxiv.org/api/query", endpoint)
+        self.assertEqual("cat:cs.AI AND submittedDate:"
+                         "[202612011500 TO 202612021500]",
+                         query["search_query"])
+        self.assertEqual({"start": "0", "max_results": "60",
+                          "sortBy": "submittedDate",
+                          "sortOrder": "descending"},
+                         {key: value for key, value in query.items()
+                          if key != "search_query"})
+
+    def test_rounding_widens_the_range_and_never_narrows_it(self):
+        start = datetime(2026, 12, 1, 15, 0, 59, 500000, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 2, 15, 0, 0, 1, tzinfo=timezone.utc)
+        _, query = self.requested(start, end)
+
+        self.assertEqual("cat:cs.AI AND submittedDate:"
+                         "[202612011500 TO 202612021501]",
+                         query["search_query"])
+
+    def test_an_aware_local_end_is_searched_in_utc(self):
+        tokyo = timezone(timedelta(hours=9))
+        _, query = self.requested(PAST_START.astimezone(tokyo),
+                                  PAST_END.astimezone(tokyo))
+
+        self.assertIn("[202612011500 TO 202612021500]",
+                      query["search_query"])
+
+    def test_an_ordinary_run_keeps_the_bare_category_query(self):
+        _, query = self.requested(None, None)
+
+        self.assertEqual("cat:cs.AI", query["search_query"])
+
+    def test_collect_searches_by_range_only_for_a_past_date(self):
+        for inclusive, expected in (
+                (False, (PAST_START, PAST_END)), (True, (None, None))):
+            with self.subTest(inclusive=inclusive):
+                _, fetch = _collect_arxiv_in([], PAST_END, inclusive)
+                self.assertEqual(expected, fetch.call_args.args[4:6])
+
+    def test_results_outside_a_range_the_api_ignored_are_dropped(self):
+        # The newest papers, as if the range had not been applied: the
+        # exact window still decides what is kept.
+        newest = [
+            _entry_at("https://arxiv.org/abs/new", COLLECTOR_CLOCK),
+            _entry_at("https://arxiv.org/abs/end", PAST_END),
+            _entry_at("https://arxiv.org/abs/in", PAST_END - ONE_SECOND),
+            _entry_at("https://arxiv.org/abs/old", PAST_START - ONE_SECOND),
+        ]
+        result, _ = _collect_arxiv_in(newest, PAST_END, False)
+
+        self.assertEqual(["https://arxiv.org/abs/in"],
+                         [entry.url for entry in result.entries])
+        self.assertEqual(3, result.items_outside_window)
+
+    def test_limits_retries_and_pacing_stay_as_they_were(self):
+        categories = ["cs.AI", "cs.LG", "cs.CL"]
+        rate_limited = [_FakeHttpsResponse(b"", status_code=429)] * 3
+        responses = (rate_limited
+                     + [_FakeHttpsResponse(b"", status_code=403)]
+                     + [_FakeHttpsResponse(b"<feed/>")])
+        parsed = SimpleNamespace(
+            entries=[_entry_at("https://arxiv.org/abs/1",
+                               PAST_END - timedelta(hours=1))], bozo=0)
+        with mock.patch.object(arxiv, "https_get",
+                               side_effect=responses) as getter, \
+                mock.patch.object(arxiv.feedparser, "parse",
+                                  return_value=parsed), \
+                mock.patch.object(time, "sleep") as sleeper, \
+                self.assertLogs(arxiv.logger, "WARNING"):
+            result = arxiv.collect(categories, 25, 24, 15, "ua", PAST_END,
+                                   False)
+
+        self.assertEqual(5, getter.call_count)
+        self.assertEqual([mock.call(30.0), mock.call(60.0), mock.call(3.0),
+                          mock.call(3.0)], sleeper.call_args_list)
+        for call in getter.call_args_list:
+            query = dict(parse_qsl(call.args[0].partition("?")[2]))
+            self.assertEqual("25", query["max_results"])
+            self.assertEqual("0", query["start"])
+        self.assertEqual(2, result.sources_failed)
+        self.assertEqual(1, result.sources_read)
+        self.assertEqual(["https://arxiv.org/abs/1"],
+                         [entry.url for entry in result.entries])
+
+
+class PastDateFeedTest(unittest.TestCase):
+    """
+    A past date reads a feed in whatever order it lists its articles,
+    keeps the ones inside the window, and still validates and
+    deduplicates them as before.
+    """
+
+    def test_keeps_valid_articles_inside_the_window_of_an_unordered_feed(
+            self):
+        inside = PAST_START + timedelta(hours=6)
+        entries = [
+            _entry_at("https://example.test/newer", COLLECTOR_CLOCK),
+            _entry_at("https://example.test/a", inside),
+            _entry_at("https://example.test/older",
+                      PAST_START - timedelta(days=2)),
+            _entry_at("https://example.test/a", inside + ONE_SECOND),
+            SimpleNamespace(link="https://example.test/untitled", title=" ",
+                            summary="S", published_parsed=inside.timetuple()),
+            SimpleNamespace(link="javascript:alert(1)", title="T",
+                            summary="S", published_parsed=inside.timetuple()),
+            SimpleNamespace(link="https://example.test/undated", title="T",
+                            summary="S"),
+            SimpleNamespace(link="https://example.test/bad-year", title="T",
+                            summary="S",
+                            published_parsed=_Tuple.with_year(10000)),
+            _entry_at("https://example.test/b", PAST_END - ONE_SECOND),
+        ]
+        with self.assertLogs(news_rss.logger, "WARNING"):
+            result = _collect_news_in(entries, PAST_END, False)
+
+        self.assertEqual(["https://example.test/b", "https://example.test/a"],
+                         [entry.url for entry in result.entries])
+        self.assertEqual(9, result.items_seen)
+        # The newer, the older and the undated (read as the epoch).
+        self.assertEqual(3, result.items_outside_window)
+        self.assertEqual(0, result.sources_failed)
+
+    def test_an_empty_feed_is_read_not_failed(self):
+        result = _collect_news_in([], PAST_END, False)
+
+        self.assertEqual(1, result.sources_read)
+        self.assertEqual(0, result.sources_failed)
+        self.assertEqual([], result.entries)
 
 
 if __name__ == "__main__":

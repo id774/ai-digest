@@ -35,6 +35,9 @@
 #  - Pillow
 #
 #  Version History:
+#  v1.5 2026-12-02
+#       Name the recorded UTC start and end of the collection window instead
+#       of the hours before now when a report records them.
 #  v1.4 2026-09-23
 #       Show a safe demo period and data-source label, refusing a stored
 #       decompression bomb, an unsafe image path, or a malformed citation.
@@ -56,6 +59,7 @@ import logging
 import os
 import re
 import warnings
+from datetime import datetime
 from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -63,7 +67,7 @@ from PIL import Image, ImageDraw
 
 from ai_digest import Topic, category_color
 from ai_digest.images.fallback import load_font, text_size, wrap_text
-from ai_digest.storage import report_local_asset_path
+from ai_digest.storage import format_utc, report_local_asset_path
 
 # Canvas geometry. The canvas is fixed so that every daily image has the
 # same proportions and can be posted or archived without rescaling.
@@ -85,7 +89,13 @@ SUBTEXT_COLOR = "#4a5560"
 LABEL_TEXT = "AI DIGEST"
 HEADER_SUBTITLE = "過去 {0} 時間の AI 関連論文・ニュースを収集・整理"
 HEADER_SUBTITLE_DEMO = "デモサンプルの AI 関連論文・ニュースを収集・整理"
+# Subtitle and footer period of a report that records the UTC start and
+# end of its window. They name the window itself, so a past report date
+# is not described as the hours before the moment it was drawn. The
+# subtitle leaves out the scope sentence to keep the legend its room.
+HEADER_SUBTITLE_WINDOW = "収集期間: {0} 〜 {1}（{2} 時間）"
 PERIOD_TEXT = "過去 {0} 時間"
+PERIOD_TEXT_WINDOW = "{0} 時間"
 PERIOD_TEXT_DEMO = "デモサンプル"
 # Footer entries that carry no per-report value, unlike the データソース
 # and 対象期間 entries _draw_footer() computes fresh every time.
@@ -196,15 +206,35 @@ def _legend_entries(draw: ImageDraw.ImageDraw, categories: List[str],
     return list(zip(shown, widths))
 
 
+def _period_texts(lookback_hours: Optional[int],
+                  window: Optional[Tuple[datetime, datetime]]
+                  ) -> Tuple[str, str]:
+    """
+    Return the header subtitle and the footer period of one report.
+
+    A demo report, lookback_hours None, names the sample. A report that
+    records its window names the UTC start and end, and the length. One
+    that records only the length keeps the text it always had.
+    """
+    if lookback_hours is None:
+        return HEADER_SUBTITLE_DEMO, PERIOD_TEXT_DEMO
+    if window is None:
+        return (HEADER_SUBTITLE.format(lookback_hours),
+                PERIOD_TEXT.format(lookback_hours))
+    start, end = window
+    return (HEADER_SUBTITLE_WINDOW.format(format_utc(start), format_utc(end),
+                                          lookback_hours),
+            PERIOD_TEXT_WINDOW.format(lookback_hours))
+
+
 def _draw_header(draw: ImageDraw.ImageDraw, date: str,
                  topics: List[Topic], font_path: Optional[str],
-                 lookback_hours: Optional[int]) -> None:
+                 subtitle: str) -> None:
     """
     Draw the title, the subtitle and the category legend.
 
-    lookback_hours is None for a demo report, which collected nothing
-    and so has no real window to announce. The subtitle names the
-    sample instead of asserting a number of hours.
+    subtitle is the first text _period_texts() returns, so the header
+    and the footer describe the period from the same values.
     """
     title_font = load_font(font_path, 40)
     subtitle_font = load_font(font_path, 18)
@@ -214,8 +244,6 @@ def _draw_header(draw: ImageDraw.ImageDraw, date: str,
     year, month, day = date.split("-")
     title = "{0}年{1}月{2}日 AI ダイジェスト".format(year, month, day)
     draw.text((MARGIN, MARGIN - 4), title, font=title_font, fill=TEXT_COLOR)
-    subtitle = (HEADER_SUBTITLE.format(lookback_hours)
-               if lookback_hours is not None else HEADER_SUBTITLE_DEMO)
     draw.text((MARGIN, MARGIN + 48), subtitle, font=subtitle_font,
               fill=SUBTEXT_COLOR)
     subtitle_end = MARGIN + text_size(draw, subtitle, subtitle_font)[0]
@@ -251,22 +279,20 @@ def _draw_header(draw: ImageDraw.ImageDraw, date: str,
 
 
 def _draw_footer(draw: ImageDraw.ImageDraw, font_path: Optional[str],
-                 lookback_hours: Optional[int], source_label: str) -> None:
+                 period: str, source_label: str) -> None:
     """
     Draw the metadata strip and the disclaimer.
 
-    lookback_hours is None for a demo report. The period column names
-    the sample instead of asserting a number of hours. source_label is
-    derived from what the report's topics actually cite, so an
-    arXiv-only or news-only report is not described as drawing from
-    both.
+    period is the second text _period_texts() returns, which names the
+    sample for a demo report instead of asserting a number of hours.
+    source_label is derived from what the report's topics actually
+    cite, so an arXiv-only or news-only report is not described as
+    drawing from both.
     """
     label_font = load_font(font_path, 16)
     value_font = load_font(font_path, 18)
     note_font = load_font(font_path, 14)
 
-    period = (PERIOD_TEXT.format(lookback_hours)
-             if lookback_hours is not None else PERIOD_TEXT_DEMO)
     items = (
         ("データソース", source_label),
         ("対象期間", period),
@@ -408,7 +434,8 @@ def _draw_card(canvas: Image.Image, draw: ImageDraw.ImageDraw, topic: Topic,
 
 def compose(date: str, topics: List[Topic], report_dir: str,
             font_path: Optional[str] = None,
-            lookback_hours: Optional[int] = DEFAULT_LOOKBACK_HOURS) -> str:
+            lookback_hours: Optional[int] = DEFAULT_LOOKBACK_HOURS,
+            window: Optional[Tuple[datetime, datetime]] = None) -> str:
     """
     Render the composite summary image of one report.
 
@@ -418,10 +445,14 @@ def compose(date: str, topics: List[Topic], report_dir: str,
         report_dir: Directory holding the topic images. The composite
             image is written there as summary.png.
         font_path: Path of a CJK capable font, or None.
-        lookback_hours: Age limit the collectors applied, announced in
+        lookback_hours: Length of the collection window, announced in
             the header and the footer. None for a demo report, which
             collected nothing and so has no real window to announce.
             The header and the footer name the sample instead.
+        window: UTC start and end of the collection window, as
+            stored_collection_window() returns them. When given, the
+            header names them instead of the hours before now. None
+            for a report that does not record them.
 
     Returns:
         The path of the written PNG file.
@@ -429,8 +460,9 @@ def compose(date: str, topics: List[Topic], report_dir: str,
     canvas = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), BACKGROUND_COLOR)
     draw = ImageDraw.Draw(canvas)
     source_label = _data_source_label(topics)
+    subtitle, period = _period_texts(lookback_hours, window)
 
-    _draw_header(draw, date, topics, font_path, lookback_hours)
+    _draw_header(draw, date, topics, font_path, subtitle)
 
     grid_top = HEADER_HEIGHT
     grid_bottom = CANVAS_HEIGHT - FOOTER_HEIGHT - MARGIN
@@ -448,7 +480,7 @@ def compose(date: str, topics: List[Topic], report_dir: str,
                    (left, top, left + card_width, top + card_height),
                    report_dir, font_path)
 
-    _draw_footer(draw, font_path, lookback_hours, source_label)
+    _draw_footer(draw, font_path, period, source_label)
 
     output_path = os.path.join(report_dir, "summary.png")
     canvas.save(output_path, format="PNG")

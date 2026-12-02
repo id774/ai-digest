@@ -6,8 +6,10 @@
 #
 #  Description:
 #  This module reads the RSS or Atom feeds configured through
-#  NEWS_FEED_URLS and returns the articles published during the look
-#  back window.
+#  NEWS_FEED_URLS and returns the articles published during the
+#  collection window. A feed holds only what its publisher still lists,
+#  so the window of a past report date can be read only as far as the
+#  feed still reaches back.
 #
 #  Feeds are fetched with requests rather than handed to feedparser
 #  directly, so that the HTTP timeout and the User-Agent of the
@@ -27,6 +29,9 @@
 #  - feedparser, requests
 #
 #  Version History:
+#  v1.7 2026-12-02
+#       Keep articles within the window the caller sets, closed at its end
+#       for a past report date, an incompatible change to run --date.
 #  v1.6 2026-11-11
 #       Skip untitled articles and credential-bearing links without logging
 #       source URLs, an incompatible change to which articles are collected.
@@ -52,7 +57,7 @@ import calendar
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import List, Optional
 from urllib.parse import urlparse
 
 import feedparser
@@ -136,16 +141,25 @@ def _has_userinfo(url: str) -> bool:
 
 
 def collect(feed_urls: List[str], lookback_hours: int, timeout: int = 15,
-            user_agent: str = "ai-digest") -> CollectionResult:
+            user_agent: str = "ai-digest",
+            window_end: Optional[datetime] = None,
+            end_inclusive: bool = True) -> CollectionResult:
     """
     Collect recent news articles from RSS or Atom feeds.
 
     Args:
         feed_urls: Feed URLs to read.
         lookback_hours: Only articles published within this many hours
-            up to now are kept. A future-dated article is dropped.
+            up to window_end are kept. An article dated after it is
+            dropped.
         timeout: HTTP timeout in seconds.
         user_agent: User-Agent header sent to the feed hosts.
+        window_end: Aware end of the window, fixed once by the caller
+            for every collector. None takes the current UTC time.
+        end_inclusive: True keeps an article dated exactly at
+            window_end, the end of an ordinary run. False drops it, for
+            the window of a past report date, which closes at the
+            midnight after that date.
 
     Returns:
         A CollectionResult whose entries have source_type 'news' and are
@@ -153,8 +167,8 @@ def collect(feed_urls: List[str], lookback_hours: int, timeout: int = 15,
         once. The counters tell how many feeds failed and how many
         articles the readable ones offered.
     """
-    now = _utc_now()
-    threshold = now - timedelta(hours=lookback_hours)
+    end = window_end if window_end is not None else _utc_now()
+    threshold = end - timedelta(hours=lookback_hours)
     result = CollectionResult(sources_total=len(feed_urls))
     entries: List[Entry] = []
     seen_urls = set()
@@ -197,7 +211,8 @@ def collect(feed_urls: List[str], lookback_hours: int, timeout: int = 15,
                 logger.warning("dropping entry with unrepresentable "
                                "publication time from %s", origin)
                 continue
-            if published > now or published < threshold:
+            if (published > end or published < threshold
+                    or (published == end and not end_inclusive)):
                 # Feed order is not guaranteed, so keep scanning the
                 # remaining items instead of breaking out of the loop.
                 result.items_outside_window += 1

@@ -36,6 +36,9 @@
 #  - See requirements.txt (config.py supplies the topic limit)
 #
 #  Version History:
+#  v1.8 2026-12-02
+#       Read the collection window a report records, only when its UTC start
+#       and end agree with lookback_hours, and format it for display.
 #  v1.7 2026-11-07
 #       Reject non-ASCII digit dates, reports above six topics and summary
 #       images outside their directory, all incompatible changes to what is read.
@@ -66,8 +69,8 @@ import os
 import re
 import shutil
 import tempfile
-from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ai_digest import Topic
 from config import MAX_REPORT_TOPICS
@@ -463,6 +466,64 @@ def load_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
         "topics": loaded_topics,
         "stats": stats,
     }
+
+
+def _stored_utc_datetime(value: Any) -> Optional[datetime]:
+    """ Return a stored ISO 8601 string as a UTC datetime, or None. """
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.utcoffset() != timedelta(0):
+        return None
+    return moment
+
+
+def format_utc(moment: datetime) -> str:
+    """
+    Return an instant of a stored window as a report shows it.
+
+    The zone is named rather than converted, so the text reads the same
+    wherever the HTML is opened or the image is drawn, and it stops at
+    seconds while the stored value keeps its full precision. Shared by
+    the HTML and the summary image, so both show the same text.
+    """
+    moment = moment.astimezone(timezone.utc)
+    return "{0:04d}-{1:02d}-{2:02d} {3:02d}:{4:02d}:{5:02d} UTC".format(
+        moment.year, moment.month, moment.day, moment.hour, moment.minute,
+        moment.second)
+
+
+def stored_collection_window(stats: Dict[str, Any]
+                             ) -> Optional[Tuple[datetime, datetime]]:
+    """
+    Return the collection window a report's statistics record, or None.
+
+    'run' records collection_start and collection_end beside
+    lookback_hours. They are trusted for display only when both are UTC
+    datetimes and lie exactly lookback_hours apart. A report written
+    before they existed, a demo report, or statistics edited into
+    disagreement yield None, so the caller shows only the length of the
+    window, as it always did, and never an instant inferred from the
+    rest. The statistics themselves are left as they are.
+    """
+    if stats.get("model") == "demo":
+        return None
+    hours = stats.get("lookback_hours")
+    if not isinstance(hours, int) or isinstance(hours, bool) or hours < 1:
+        return None
+    start = _stored_utc_datetime(stats.get("collection_start"))
+    end = _stored_utc_datetime(stats.get("collection_end"))
+    if start is None or end is None:
+        return None
+    try:
+        if end - start != timedelta(hours=hours):
+            return None
+    except OverflowError:
+        return None
+    return start, end
 
 
 def list_dates(data_dir: str) -> List[str]:

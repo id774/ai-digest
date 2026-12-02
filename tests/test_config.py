@@ -110,12 +110,16 @@
 #      override still wins over an invalid lower-priority raw value.
 #    - Refuse userinfo in SUMMARIZER_BASE_URL on both API backends, and an
 #      invalid endpoint, with fixed messages that never quote the URL.
+#    - Bound LOOKBACK_HOURS by the end of a past window, with the message
+#      the loader gives.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Pillow
 #
 #  Version History:
+#  v1.9 2026-12-02
+#       Cover the LOOKBACK_HOURS bound taken from the end of a past window.
 #  v1.8 2026-11-15
 #       Cover the collection window's UTC datetime bound and scoped loaders.
 #  v1.7 2026-11-11
@@ -700,6 +704,17 @@ class LookbackWindowTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "LOOKBACK_HOURS"):
                     self.load({"LOOKBACK_HOURS": str(ONE_AM_MAX_HOURS + 1)},
                               loader=loader, now=ONE_AM_UTC)
+
+    def test_the_bound_can_follow_the_end_of_a_past_window(self):
+        end = datetime(1, 1, 3, 15, tzinfo=timezone.utc)
+        self.assertEqual(63, config.max_lookback_hours(end))
+        config.Config(lookback_hours=63).validate_lookback_window(end)
+        with self.assertRaisesRegex(
+                RuntimeError,
+                "LOOKBACK_HOURS is above 63; expected 63 or less, because "
+                "the window must not extend before the earliest "
+                "representable UTC datetime"):
+            config.Config(lookback_hours=64).validate_lookback_window(end)
 
     def test_applies_the_bound_to_a_value_from_dotenv(self):
         for name, loader in self.batch_loaders():

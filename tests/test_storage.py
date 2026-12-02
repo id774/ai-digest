@@ -82,12 +82,17 @@
 #    - Copy report.json and a referenced topic image into a staging
 #      directory, skip an unreferenced stale artifact, and skip a topic
 #      image name that is not a bare file name.
+#    - Read a recorded collection window at full precision only when its
+#      UTC start and end agree with lookback_hours, leaving the
+#      statistics unchanged.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Standard library only
 #
 #  Version History:
+#  v1.6 2026-12-02
+#       Cover reading the recorded UTC collection window of a report.
 #  v1.5 2026-11-11
 #       Keep the absolute-path rejection test artifact inside its own workspace.
 #  v1.4 2026-11-07
@@ -781,6 +786,42 @@ class ReportLocalAssetPathTest(unittest.TestCase):
 
             self.assertEqual(
                 link, report_local_asset_path(directory, "topic-1.png"))
+
+
+class StoredCollectionWindowTest(unittest.TestCase):
+    """
+    stored_collection_window() vouches for a recorded start and end only
+    when both are UTC datetimes lying lookback_hours apart.
+    """
+
+    STATS = {"model": "plain", "lookback_hours": 24,
+             "collection_start": "2026-12-02T01:47:00.123456+00:00",
+             "collection_end": "2026-12-03T01:47:00.123456+00:00"}
+
+    def test_reads_a_consistent_window_at_full_precision(self):
+        start, end = storage.stored_collection_window(dict(self.STATS))
+
+        self.assertEqual(123456, start.microsecond)
+        self.assertEqual(self.STATS["collection_end"], end.isoformat())
+
+    def test_refuses_anything_it_cannot_vouch_for(self):
+        for name, change in (
+                ("demo", {"model": "demo"}),
+                ("bool length", {"lookback_hours": True}),
+                ("zero length", {"lookback_hours": 0}),
+                ("huge length", {"lookback_hours": 10 ** 100}),
+                ("another length", {"lookback_hours": 23}),
+                ("number", {"collection_start": 1}),
+                ("local offset", {
+                    "collection_start": "2026-12-02T10:47:00.123456+09:00",
+                    "collection_end": "2026-12-03T10:47:00.123456+09:00"}),
+                ("text", {"collection_end": "tomorrow"})):
+            with self.subTest(case=name):
+                stats = dict(self.STATS, **change)
+                kept = dict(stats)
+                self.assertIsNone(storage.stored_collection_window(stats))
+                self.assertEqual(kept, stats)
+        self.assertIsNone(storage.stored_collection_window({}))
 
 
 if __name__ == "__main__":

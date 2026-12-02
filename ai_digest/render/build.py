@@ -26,6 +26,9 @@
 #  - Jinja2 (installed together with Flask)
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Show the recorded UTC start and end of the collection window, which
+#       the viewer shares through collection_period().
 #  v1.2 2026-11-07
 #       Show a topic image only when it is a file inside its report directory,
 #       an incompatible change to which stored image paths are displayed.
@@ -40,15 +43,33 @@ import logging
 import os
 import shutil
 from dataclasses import replace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from ai_digest import Topic, category_color, safe_url
 from ai_digest.render import STATIC_DIR, TEMPLATE_DIR
-from ai_digest.storage import report_local_asset_path
+from ai_digest.storage import (format_utc, report_local_asset_path,
+                               stored_collection_window)
 
 logger = logging.getLogger(__name__)
+
+
+def collection_period(stats: Dict[str, Any]) -> Optional[str]:
+    """
+    Return the collection window a report records, as display text.
+
+    None when stored_collection_window() does not vouch for the start
+    and the end, in which case nothing beyond the statistics is shown.
+    Registered as a template global here and by the viewer, so both
+    describe the period with the same words.
+    """
+    window = stored_collection_window(stats)
+    if window is None:
+        return None
+    start, end = window
+    return "{0} から {1} まで（{2} 時間）".format(
+        format_utc(start), format_utc(end), stats["lookback_hours"])
 
 
 def create_environment() -> Environment:
@@ -65,6 +86,7 @@ def create_environment() -> Environment:
         autoescape=select_autoescape(["html"]),
     )
     environment.globals["category_color"] = category_color
+    environment.globals["collection_period"] = collection_period
     environment.filters["safe_url"] = safe_url
     return environment
 
