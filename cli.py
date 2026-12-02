@@ -61,7 +61,13 @@
 #  - --date YYYY-MM-DD
 #      Date the report is filed under. Defaults to today in the host's
 #      local time zone for 'run', and to the date recorded in the
-#      sample for 'demo'.
+#      sample for 'demo'. For 'run' it also selects what is collected:
+#      today, or no date, collects the LOOKBACK_HOURS up to the start
+#      of the run, both ends included. A past date collects the
+#      LOOKBACK_HOURS up to the midnight after it in the host's time
+#      zone, that midnight excluded, so a day missed by a failed run
+#      can be collected again later, as far as the sources still offer
+#      it. A date after today on the host's calendar is refused.
 #  - --input FILE
 #      Sample used by 'demo' instead of the bundled one.
 #  - --no-images
@@ -109,7 +115,8 @@
 #       non-HTTPS item, or because a setting this project no longer
 #       reads is still exported.
 #  - 2: The command line was rejected, for example because an option
-#       expecting a positive number received something else.
+#       expecting a positive number received something else, or because
+#       'run --date' names a date after today on the host's calendar.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
@@ -118,6 +125,9 @@
 #    'run' command, unless SUMMARIZER_BACKEND=plain is used
 #
 #  Version History:
+#  v2.6 2026-12-02
+#       Collect the window run --date selects, ending at midnight after a past
+#       date, and refuse a future date, an incompatible change to --date.
 #  v2.5 2026-11-15
 #       Reject --lookback-hours outside the UTC datetime range, an incompatible
 #       change to accepted option values.
@@ -170,7 +180,7 @@ import logging
 import os
 import sys
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from ai_digest import CollectionResult, Topic, __version__, demo
@@ -182,7 +192,7 @@ from ai_digest.render import build, compose_image
 from ai_digest.storage import (ReportPublicationError, copy_existing_report,
                                is_valid_date, list_dates, load_report,
                                publication_workspace, report_dir,
-                               write_report_json)
+                               stored_collection_window, write_report_json)
 from config import (BASE_DIR, DEFAULT_USER_AGENT, LOOKBACK_HOURS_RANGE,
                     MAX_REPORT_TOPICS, SUMMARIZER_BACKENDS,
                     SUMMARIZER_TEXT_JSON_FALLBACK_MODES,
@@ -216,6 +226,11 @@ OVERRIDABLE_FIELDS = (
     "http_timeout",
     "user_agent",
 )
+
+# Hours on either side of a local midnight at which the offsets in
+# effect around it are read. A UTC offset is at most a day, so every
+# offset that can make the host's clock read that midnight is seen.
+MIDNIGHT_PROBE_HOURS = 26
 
 
 def configure_logging(verbose: bool) -> None:
@@ -421,26 +436,144 @@ def apply_overrides(config: Config, args: argparse.Namespace) -> Config:
     return replace(config, **overrides)
 
 
-def collect_entries(config: Config) -> CollectionResult:
+def _now() -> datetime:
+    """
+    Return the current instant as an aware UTC datetime.
+
+    'run' reads it once, and takes both the host's local date and the
+    end of an ordinary window from that single reading, so the two can
+    never straddle midnight between two reads of the clock.
+    """
+    return datetime.now(timezone.utc)
+
+
+def _host_date(moment: datetime) -> date:
+    """ Return the host's local calendar date at an aware instant. """
+    return moment.astimezone().date()
+
+
+def local_midnight_after(day: date) -> datetime:
+    """
+    Return, in UTC, the first instant the host's calendar is past day.
+
+    The offset is the one the host's time zone applies on that date, not
+    the current one. The instants that read midnight on the host are
+    found from every offset in effect around it: when midnight occurs
+    twice, the earlier one is the boundary, and when a change of offset
+    skips it, the boundary is the first instant that exists after the
+    skip. Only the standard library's view of the host's local time is
+    used.
+
+    Raises:
+        ValueError: day does not exist on the host's calendar, or the
+            boundary or its offset cannot be represented.
+    """
+    try:
+        following = day + timedelta(days=1)
+        midnight = datetime(following.year, following.month,
+                            following.day, tzinfo=timezone.utc)
+        offsets = set()
+        for hours in range(-MIDNIGHT_PROBE_HOURS, MIDNIGHT_PROBE_HOURS + 1):
+            try:
+                offsets.add((midnight + timedelta(hours=hours))
+                            .astimezone().utcoffset())
+            except (OverflowError, OSError, ValueError):
+                # A probe past either end of the datetime range reads
+                # nothing; the probes that remain still see the offsets.
+                continue
+        if not offsets:
+            raise ValueError("no offset can be read")
+        wall = midnight.replace(tzinfo=None)
+        readings = [midnight - offset for offset in offsets
+                    if (midnight - offset).astimezone()
+                    .replace(tzinfo=None) == wall]
+        if readings:
+            end = min(readings)
+        else:
+            # Midnight is skipped: search the instant the date turns,
+            # which lies between the readings of the two offsets.
+            low = midnight - max(offsets)
+            end = midnight - min(offsets)
+            if _host_date(low) >= following or _host_date(end) < following:
+                raise ValueError("no unique change of date")
+            while end - low > timedelta(seconds=1):
+                middle = low + (end - low) // 2
+                if _host_date(middle) >= following:
+                    end = middle
+                else:
+                    low = middle
+        if _host_date(end - timedelta(seconds=1)) != day:
+            raise ValueError("the date does not exist on this host")
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValueError("cannot find the midnight after {0} on this "
+                         "host: {1}".format(day.isoformat(), error))
+    return end
+
+
+def settle_run_window(parser: argparse.ArgumentParser,
+                      args: argparse.Namespace, now: datetime) -> None:
+    """
+    Fix the report date and the end of the collection window of a run.
+
+    One reading of the clock, now, decides both. Without --date, or with
+    the host's current local date, the report is filed under that date
+    and the window ends at now, inclusive. A past date ends its window
+    at the midnight after it, exclusive. A date the host's calendar has
+    not reached yet is refused, as is a --lookback-hours that cannot be
+    subtracted from the end, through parser.error(): usage and exit
+    status 2, before any setting is loaded or any source is read.
+
+    Sets args.date, args.window_end (UTC) and args.end_inclusive.
+    """
+    today = _host_date(now)
+    day = date.fromisoformat(args.date) if args.date else today
+    if day > today:
+        parser.error("argument --date: {0} has not begun on this host's "
+                     "calendar, where today is {1}".format(
+                         day.isoformat(), today.isoformat()))
+    if day == today:
+        end = now
+    else:
+        try:
+            end = local_midnight_after(day)
+        except ValueError as error:
+            parser.error("argument --date: {0}".format(error))
+    hours = args.lookback_hours
+    if hours is not None and hours > max_lookback_hours(end):
+        parser.error("argument --lookback-hours: the value is above the "
+                     "maximum of {0} for this date, because {1}".format(
+                         max_lookback_hours(end), LOOKBACK_HOURS_RANGE))
+    args.date = day.isoformat()
+    args.window_end = end
+    args.end_inclusive = day == today
+
+
+def collect_entries(config: Config, window_end: datetime,
+                    end_inclusive: bool) -> CollectionResult:
     """
     Collect papers and news, papers first.
 
     The order matters for deduplication: when a paper and an article
-    about it collide, the paper is the one kept as primary source.
+    about it collide, the paper is the one kept as primary source. Both
+    collectors are given the same end, fixed before the first of them
+    starts, so neither window drifts with the time it starts at.
     """
     papers = arxiv.collect(
         config.arxiv_categories, config.arxiv_max_results,
         config.lookback_hours, config.http_timeout, config.user_agent,
+        window_end, end_inclusive,
     )
     news = news_rss.collect(
         config.news_feed_urls, config.lookback_hours,
         config.http_timeout, config.user_agent,
+        window_end, end_inclusive,
     )
     return papers.merge(news)
 
 
 def describe_empty_collection(result: CollectionResult,
-                              lookback_hours: int) -> str:
+                              lookback_hours: int,
+                              window: Optional[str] = None) -> str:
     """
     Explain why a collection pass produced no entry.
 
@@ -450,6 +583,10 @@ def describe_empty_collection(result: CollectionResult,
     reachable, or sources that answered and had nothing recent to offer.
     The failure reasons of the unreachable sources are appended, since
     they say whether the host, the URL or the network is at fault.
+
+    window, when given, names the period that was searched, such as
+    'between <start> and <end>' in UTC, in place of the last
+    lookback_hours, which a past report date did not search.
     """
     if result.sources_total == 0:
         return ("no source configured; set ARXIV_CATEGORIES or "
@@ -467,12 +604,14 @@ def describe_empty_collection(result: CollectionResult,
                    "all; check ARXIV_CATEGORIES and NEWS_FEED_URLS".format(
                        result.sources_read, result.sources_total))
     else:
+        scope = ("within the last {0} hours".format(lookback_hours)
+                 if window is None else window)
         reached = ("{0} of {1} sources answered and offered {2} items, none "
-                   "of them published within the last {3} hours; raise "
+                   "of them published {3}; raise "
                    "--lookback-hours or LOOKBACK_HOURS, or review "
                    "ARXIV_CATEGORIES and NEWS_FEED_URLS".format(
                        result.sources_read, result.sources_total,
-                       result.items_seen, lookback_hours))
+                       result.items_seen, scope))
     if result.sources_failed:
         return ("no entry collected: {0}; the remaining {1} could not be "
                 "read ({2})".format(reached, result.sources_failed, detail))
@@ -560,7 +699,8 @@ def build_and_publish_report(config: Config, date: str, topics: List[Topic],
             write_report_json(staging_dir, date, topics, stats)
             compose_image.compose(
                 date, topics, staging_dir, config.font_path,
-                _summary_period(stats, config.lookback_hours))
+                _summary_period(stats, config.lookback_hours),
+                window=stored_collection_window(stats))
             build.write_report_html(staging_dir, date, topics, stats)
     except ReportPublicationError as error:
         logger.error("publishing the report for %s failed: %s", date, error)
@@ -575,14 +715,24 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
     """
     Execute the whole pipeline for one date.
 
-    An implicit date, --date left out, files the report under the host's
-    local calendar date - the day cron actually ran it on - rather than
-    UTC's, which can name the day before or after it around the date
-    boundary depending on how far the host's zone sits from UTC. The
-    window collected and generated_at stay UTC-based. Only which date
-    directory an unattended run's report lands in follows local time.
+    settle_run_window() has already fixed the date and the end of the
+    window from one reading of the host's clock: the host's local date
+    and the start of the run without --date or with today's date, or
+    the given past date and the midnight after it. The start is that
+    end less the effective LOOKBACK_HOURS, and the same start and end
+    reach both collectors, the prompt, report.json, the HTML and the
+    summary image, however long the run takes. generated_at is the
+    moment the report was actually built, never the date it is filed
+    under.
     """
-    date = args.date or datetime.now().strftime("%Y-%m-%d")
+    date = args.date
+    window_end = args.window_end
+    try:
+        config.validate_lookback_window(window_end)
+    except RuntimeError as error:
+        logger.error("%s", error)
+        return 1
+    window_start = window_end - timedelta(hours=config.lookback_hours)
     try:
         config.validate_summarizer_backend()
     except RuntimeError as error:
@@ -620,11 +770,18 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
         logger.error("%s", error)
         return 1
 
-    collection = collect_entries(config)
+    window = (window_start, window_end)
+    searched = "between {0} and {1}".format(
+        window_start.isoformat(), window_end.isoformat())
+    logger.info("collecting for %s: published %s, %s, %d hours",
+                date, searched,
+                "inclusive" if args.end_inclusive else "end excluded",
+                config.lookback_hours)
+    collection = collect_entries(config, window_end, args.end_inclusive)
     collected = collection.entries
     if not collected:
-        logger.error("%s", describe_empty_collection(collection,
-                                                     config.lookback_hours))
+        logger.error("%s", describe_empty_collection(
+            collection, config.lookback_hours, searched))
         return 1
     if collection.sources_failed:
         logger.warning("continuing with %d of %d sources; %d failed (%s)",
@@ -650,6 +807,7 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
                 max_output_tokens=config.max_output_tokens,
                 timeout=config.summarizer_timeout,
                 lookback_hours=config.lookback_hours,
+                window=window,
             )
         elif use_openai:
             # The OpenAI SDK sends its api_key as a Bearer token, which
@@ -666,6 +824,7 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
                 max_output_tokens=config.max_output_tokens,
                 timeout=config.summarizer_timeout,
                 lookback_hours=config.lookback_hours,
+                window=window,
             )
         else:
             topics = plain.summarize(unique, config.max_topics)
@@ -682,7 +841,9 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
         "topics": len(topics),
         "model": _model_label(config, use_api),
         "lookback_hours": config.lookback_hours,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "collection_start": window_start.isoformat(),
+        "collection_end": window_end.isoformat(),
+        "generated_at": _now().isoformat(timespec="seconds"),
     }
     if not build_and_publish_report(config, date, topics, stats,
                                     scrape=not args.no_images):
@@ -734,8 +895,11 @@ def command_render(args: argparse.Namespace, config: Config) -> int:
     The summary image announces the window the run collected, which the
     statistics of the report carry. Reading it from the configuration
     instead would make a report rebuilt after LOOKBACK_HOURS changed
-    describe a period it was never built from. Reports stored before
-    the window was recorded fall back on the configured one. A demo
+    describe a period it was never built from. The UTC start and end a
+    run records are named too, only when they agree with the recorded
+    length, and nothing is inferred for a report that lacks them.
+    Reports stored before the window was recorded fall back on the
+    configured length. A demo
     report is identified by its 'model' field, not by whether it
     happens to carry a numeric lookback_hours: one stored before that
     distinction existed still does, stale, and must still read as a
@@ -756,7 +920,8 @@ def command_render(args: argparse.Namespace, config: Config) -> int:
             copy_existing_report(config.data_dir, args.date, staging_dir)
             compose_image.compose(
                 args.date, report["topics"], staging_dir, config.font_path,
-                _summary_period(stats, config.lookback_hours))
+                _summary_period(stats, config.lookback_hours),
+                window=stored_collection_window(stats))
             build.write_report_html(staging_dir, args.date, report["topics"],
                                     stats)
     except ReportPublicationError as error:
@@ -802,9 +967,9 @@ def add_font_option(parser: argparse.ArgumentParser) -> None:
 def add_collection_options(parser: argparse.ArgumentParser) -> None:
     """ Add the options shaping what 'run' collects. """
     parser.add_argument("--lookback-hours", type=lookback_hours_int,
-                        help="age limit of the collected entries, in hours "
-                             "(LOOKBACK_HOURS), within the representable "
-                             "UTC datetime range")
+                        help="length of the collection window in hours, "
+                             "counted back from its end (LOOKBACK_HOURS), "
+                             "within the representable UTC datetime range")
     parser.add_argument("--arxiv-categories", type=split_csv,
                         help="comma separated arXiv categories "
                              "(ARXIV_CATEGORIES)")
@@ -874,7 +1039,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     run_parser = subparsers.add_parser(
         "run", help="collect, summarize and render a new report")
     run_parser.add_argument("--date", type=report_date,
-                            help="report date, YYYY-MM-DD")
+                            help="report date, YYYY-MM-DD, today or "
+                                 "earlier on the host's calendar; a past "
+                                 "date collects the LOOKBACK_HOURS before "
+                                 "the midnight after it")
     run_parser.add_argument("--no-images", action="store_true",
                             help="never scrape, generate every card")
     add_topics_option(run_parser)
@@ -908,7 +1076,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     add_common_options(list_parser)
     list_parser.set_defaults(handler=command_list, loader=load_list_config)
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        settle_run_window(run_parser, args, _now())
+    return args
 
 
 def main(argv: Optional[List[str]] = None) -> int:

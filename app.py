@@ -43,6 +43,9 @@
 #  - Flask 3.x
 #
 #  Version History:
+#  v1.5 2026-12-02
+#       Show the UTC collection window a report records, as the standalone
+#       HTML does.
 #  v1.4 2026-11-07
 #       Omit a topic image that is not inside its report directory and serve
 #       the summary image only from there, so such references are not shown.
@@ -64,7 +67,7 @@ from flask import Flask, abort, render_template, send_from_directory
 
 from ai_digest import category_color, safe_url
 from ai_digest.render import STATIC_DIR, TEMPLATE_DIR
-from ai_digest.render.build import with_local_images
+from ai_digest.render.build import collection_period, with_local_images
 from ai_digest.storage import (is_valid_date, list_dates, load_report,
                                report_dir, report_local_asset_path,
                                summary_image_path)
@@ -75,9 +78,10 @@ config = load_viewer_config()
 app = Flask(__name__, template_folder=TEMPLATE_DIR, static_folder=STATIC_DIR)
 
 # Templates render both here and in the batch renderer, so the color
-# helper, the link guard and the standalone switch have to be defined
-# for both.
+# helper, the collection period, the link guard and the standalone
+# switch have to be defined for both.
 app.jinja_env.globals["category_color"] = category_color
+app.jinja_env.globals["collection_period"] = collection_period
 app.jinja_env.globals["standalone"] = False
 app.jinja_env.filters["safe_url"] = safe_url
 

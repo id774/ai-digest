@@ -25,8 +25,13 @@
 #  override still reaches collect_entries() despite an invalid
 #  lower-priority raw value underneath it.
 #
-#  No network is used and no source is read: collect_entries() is
-#  replaced by a stub for every case.
+#  No network is used and no source is read: collect_entries(), or for
+#  the window cases both collectors, is replaced by a stub for every
+#  case.
+#
+#  The window cases cover the date and the window 'run --date' selects.
+#  They fix the clock and set TZ, so they need time.tzset(), and run
+#  cli.main() with the plain backend writing into a temporary archive.
 #
 #  The openai package cases cover the same shape of check for the
 #  optional openai-compatible dependency: missing before collecting
@@ -65,12 +70,29 @@
 #      unavailable for the openai-compatible backend, before collecting,
 #      proven against both a mocked and the real, genuinely absent
 #      package. Leave the other backends unaffected by the check.
+#    - Select the report date and the UTC window of 'run' from one fixed
+#      clock: no date and today end at that moment inclusive, a past date
+#      at the midnight after it in the host's time zone exclusive, and
+#      both collectors receive the same end and inclusion.
+#    - Refuse a future, impossible, non-ASCII or non-canonical date with
+#      usage and exit status 2, reading no setting and no source and
+#      leaving the archive unchanged.
+#    - Decide past and today on the host's calendar across UTC midnight,
+#      and keep the date and window when the clock moves on mid-run.
+#    - Use the offset of a past date with daylight saving, the earlier of
+#      a repeated midnight and the first instant after a skipped one, and
+#      refuse a date the host's calendar skipped.
+#    - Refuse a window that cannot be subtracted from its end with exit
+#      status 2 for --lookback-hours and 1 for LOOKBACK_HOURS, without a
+#      traceback, and leave a setting a valid option replaces unread.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
-#  - Standard library only (collect_entries() is stubbed, never called)
+#  - See requirements.txt (the window cases run cli.main() and publish)
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Cover the report date and collection window run --date selects.
 #  v1.2 2026-09-23
 #       Cover the openai package preflight check before collection.
 #  v1.1 2026-09-08
@@ -80,11 +102,20 @@
 #
 ########################################################################
 
+import contextlib
+import io
+import json
+import logging
+import os
+import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import cli
-from ai_digest import CollectionResult
+import config as config_module
+from ai_digest import CollectionResult, Entry
 from config import Config
 
 
@@ -285,6 +316,352 @@ class NewsFeedUrlsPreflightTest(unittest.TestCase):
             cli.command_run(args, applied)
 
         collect.assert_called_once()
+
+
+# The moment every case below runs at unless it says otherwise:
+# 2026-12-03 10:47 on a host in Japan, which is still 2026-12-03 in UTC.
+NOW = datetime(2026, 12, 3, 1, 47, 0, tzinfo=timezone.utc)
+JAPAN = "JST-9"
+# The United States Eastern rules as a POSIX string, which needs no
+# zoneinfo file: daylight time from the second Sunday of March to the
+# first Sunday of November, at 02:00 local time.
+EASTERN = "EST5EDT,M3.2.0,M11.1.0"
+# A zone whose changes fall on midnight itself: 2026-03-08 00:00 is
+# skipped, and 2026-11-01 00:00 occurs twice.
+MIDNIGHT_SHIFTS = "XST3XDT,M3.2.0/0,M11.1.0/1"
+
+
+def utc(*fields):
+    """ Return an aware UTC datetime. """
+    return datetime(*fields, tzinfo=timezone.utc)
+
+
+@contextlib.contextmanager
+def host_zone(zone, environment=None):
+    """ Run a block with TZ, and only the given variables, in effect. """
+    variables = dict(environment or {}, TZ=zone)
+    try:
+        with mock.patch.dict(os.environ, variables, clear=True):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
+
+
+def entry(url, published):
+    """ Return one collected entry, as a collector would. """
+    return Entry(source_type="news", title="Title of {0}".format(url),
+                 url=url, summary="One sentence.", published=published,
+                 origin="Feed")
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "requires time.tzset")
+class RunCollectionWindowTest(unittest.TestCase):
+    """
+    run --date selects the report date and the collection window from
+    one reading of the host's clock: today or no date ends the window at
+    that reading, inclusive, a past date at the midnight after it in the
+    host's time zone, exclusive, and a future date is refused.
+    """
+
+    def run_main(self, argv, now=NOW, zone=JAPAN, environment=None):
+        """
+        Run cli.main() with stub collectors and the plain backend.
+
+        Returns:
+            The exit code, the two collector mocks, the stored reports
+            by date, the log lines and what argparse wrote to stderr.
+        """
+        clock = (mock.patch.object(cli, "_now", side_effect=now)
+                 if isinstance(now, list)
+                 else mock.patch.object(cli, "_now", return_value=now))
+        errors = io.StringIO()
+        with tempfile.TemporaryDirectory() as data_dir, \
+                host_zone(zone, environment), clock, \
+                mock.patch.object(config_module, "_dotenv_values",
+                                  return_value={}), \
+                mock.patch.object(config_module, "detect_font_path",
+                                  return_value=None), \
+                mock.patch.object(cli.arxiv, "collect", return_value=(
+                    CollectionResult(sources_total=1, entries=[entry(
+                        "https://example.test/paper",
+                        "2026-12-01T16:00:00+00:00")]))) as papers, \
+                mock.patch.object(cli.news_rss, "collect", return_value=(
+                    CollectionResult(sources_total=1, entries=[entry(
+                        "https://example.test/news",
+                        "2026-12-01T17:00:00+00:00")]))) as news, \
+                contextlib.redirect_stderr(errors), \
+                self.assertLogs("ai_digest", "INFO") as logs:
+            logging.getLogger("ai_digest").info("start")
+            try:
+                code = cli.main(argv + ["--summarizer-backend", "plain",
+                                        "--no-images", "--data-dir",
+                                        data_dir])
+            except SystemExit as stop:
+                code = stop.code
+            reports = {}
+            for name in sorted(os.listdir(data_dir)):
+                path = os.path.join(data_dir, name, "report.json")
+                with open(path, encoding="utf-8") as handle:
+                    reports[name] = json.load(handle)
+        return code, papers, news, reports, logs.output, errors.getvalue()
+
+    def assert_window(self, argv, date, start, end, inclusive, now=NOW,
+                      zone=JAPAN):
+        """ Check one run's date, window and what each part was given. """
+        code, papers, news, reports, logs, _ = self.run_main(
+            argv, now, zone)
+
+        self.assertEqual(0, code)
+        self.assertEqual([date], list(reports))
+        stats = reports[date]["stats"]
+        self.assertEqual(date, reports[date]["date"])
+        self.assertEqual(start.isoformat(), stats["collection_start"])
+        self.assertEqual(end.isoformat(), stats["collection_end"])
+        self.assertEqual(end - start,
+                         timedelta(hours=stats["lookback_hours"]))
+        for collect in (papers, news):
+            collect.assert_called_once()
+            self.assertEqual((end, inclusive), collect.call_args.args[-2:])
+            # arxiv.collect() takes the hours third, news_rss.collect()
+            # second.
+            self.assertEqual(stats["lookback_hours"],
+                             collect.call_args.args[2 if collect is papers
+                                                    else 1])
+        announced = [line for line in logs if "collecting for" in line]
+        self.assertEqual(1, len(announced))
+        self.assertIn("collecting for {0}: published between {1} and {2}, "
+                      "{3}, {4} hours".format(
+                          date, start.isoformat(), end.isoformat(),
+                          "inclusive" if inclusive else "end excluded",
+                          stats["lookback_hours"]), announced[0])
+        return reports[date]
+
+    def test_the_table_of_dates_and_windows(self):
+        cases = (
+            (["run", "--lookback-hours", "24"], "2026-12-03",
+             utc(2026, 12, 2, 1, 47), utc(2026, 12, 3, 1, 47), True),
+            (["run", "--date", "2026-12-03", "--lookback-hours", "24"],
+             "2026-12-03", utc(2026, 12, 2, 1, 47), utc(2026, 12, 3, 1, 47),
+             True),
+            (["run", "--date", "2026-12-02", "--lookback-hours", "24"],
+             "2026-12-02", utc(2026, 12, 1, 15), utc(2026, 12, 2, 15), False),
+            (["run", "--date", "2026-12-02", "--lookback-hours", "48"],
+             "2026-12-02", utc(2026, 11, 30, 15), utc(2026, 12, 2, 15), False),
+            (["run", "--date", "2026-12-01", "--lookback-hours", "24"],
+             "2026-12-01", utc(2026, 11, 30, 15), utc(2026, 12, 1, 15), False),
+            (["run", "--date", "2026-12-01", "--lookback-hours", "48"],
+             "2026-12-01", utc(2026, 11, 29, 15), utc(2026, 12, 1, 15), False),
+        )
+        for argv, date, start, end, inclusive in cases:
+            with self.subTest(argv=argv):
+                self.assert_window(argv, date, start, end, inclusive)
+
+    def test_no_date_keeps_the_ordinary_24_hour_default(self):
+        self.assert_window(["run"], "2026-12-03", utc(2026, 12, 2, 1, 47),
+                           utc(2026, 12, 3, 1, 47), True)
+
+    def test_today_given_explicitly_is_the_same_run_as_no_date(self):
+        implicit = self.run_main(["run"])
+        explicit = self.run_main(["run", "--date", "2026-12-03"])
+
+        self.assertEqual(implicit[3]["2026-12-03"]["stats"],
+                         explicit[3]["2026-12-03"]["stats"])
+        self.assertEqual(implicit[1].call_args, explicit[1].call_args)
+        self.assertEqual(implicit[2].call_args, explicit[2].call_args)
+
+    def test_a_future_date_is_refused_as_a_command_line_error(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            stored = os.path.join(data_dir, "2026-12-03")
+            os.makedirs(stored)
+            with open(os.path.join(stored, "report.json"), "w",
+                      encoding="utf-8") as handle:
+                handle.write("{}")
+            before = snapshot(data_dir)
+            errors = io.StringIO()
+            with host_zone(JAPAN), \
+                    mock.patch.object(cli, "_now", return_value=NOW), \
+                    mock.patch.object(config_module, "_dotenv_values",
+                                      return_value={}) as dotenv, \
+                    mock.patch.object(cli.arxiv, "collect") as papers, \
+                    mock.patch.object(cli.news_rss, "collect") as news, \
+                    mock.patch.object(cli.plain, "summarize") as edit, \
+                    mock.patch.object(cli,
+                                      "publication_workspace") as staging, \
+                    contextlib.redirect_stderr(errors), \
+                    self.assertRaises(SystemExit) as stop:
+                cli.main(["run", "--date", "2026-12-04", "--data-dir",
+                          data_dir, "--summarizer-backend", "plain"])
+
+            self.assertEqual(2, stop.exception.code)
+            self.assertIn("usage:", errors.getvalue())
+            self.assertIn("2026-12-04 has not begun", errors.getvalue())
+            self.assertNotIn("Traceback", errors.getvalue())
+            for stub in (dotenv, papers, news, edit, staging):
+                stub.assert_not_called()
+            self.assertEqual(before, snapshot(data_dir))
+
+    def test_malformed_dates_are_still_refused_before_anything_runs(self):
+        for raw in ("2026-02-31", "２０２６-12-01", "2026-12-1", "20261201",
+                    "2026-12-01 ", "2026/12/01"):
+            with self.subTest(raw=raw):
+                code, papers, news, reports, _, errors = self.run_main(
+                    ["run", "--date", raw])
+                self.assertEqual(2, code)
+                self.assertIn("usage:", errors)
+                papers.assert_not_called()
+                news.assert_not_called()
+                self.assertEqual({}, reports)
+
+    def test_the_host_date_decides_past_and_today_across_utc_midnight(self):
+        # 00:30 in Japan on 2026-12-03 is still 2026-12-02 in UTC.
+        now = utc(2026, 12, 2, 15, 30)
+        for argv in (["run"], ["run", "--date", "2026-12-03"]):
+            with self.subTest(argv=argv):
+                self.assert_window(argv, "2026-12-03",
+                                   utc(2026, 12, 1, 15, 30), now, True,
+                                   now=now)
+        self.assert_window(["run", "--date", "2026-12-02"], "2026-12-02",
+                           utc(2026, 12, 1, 15), utc(2026, 12, 2, 15), False,
+                           now=now)
+
+    def test_a_clock_that_moves_on_does_not_move_the_window(self):
+        # The clock is read once for the date and the window. A later
+        # reading, a day on, is what generated_at records.
+        first = utc(2026, 12, 2, 15, 30)
+        later = utc(2026, 12, 3, 16, 0)
+        for argv, date, start in (
+                (["run"], "2026-12-03", utc(2026, 12, 1, 15, 30)),
+                (["run", "--date", "2026-12-02"], "2026-12-02",
+                 utc(2026, 12, 1, 15))):
+            with self.subTest(argv=argv):
+                _, _, _, reports, _, _ = self.run_main(
+                    argv, now=[first, later, later])
+                stats = reports[date]["stats"]
+                self.assertEqual(start.isoformat(), stats["collection_start"])
+                self.assertEqual(later.isoformat(), stats["generated_at"])
+
+    def test_generated_at_is_when_the_report_was_built(self):
+        report = self.assert_window(
+            ["run", "--date", "2026-12-01"], "2026-12-01",
+            utc(2026, 11, 30, 15), utc(2026, 12, 1, 15), False)
+
+        self.assertEqual(NOW.isoformat(), report["stats"]["generated_at"])
+
+    def test_daylight_saving_dates_use_their_own_offset_and_real_hours(self):
+        now = utc(2026, 12, 3, 15, 47)
+        zones = [EASTERN]
+        if os.path.exists("/usr/share/zoneinfo/America/New_York"):
+            zones.append("America/New_York")
+        for zone in zones:
+            for date, start, end in (
+                    ("2026-03-08", utc(2026, 3, 8, 4), utc(2026, 3, 9, 4)),
+                    ("2026-11-01", utc(2026, 11, 1, 5), utc(2026, 11, 2, 5))):
+                with self.subTest(zone=zone, date=date):
+                    self.assert_window(
+                        ["run", "--date", date, "--lookback-hours", "24"],
+                        date, start, end, False, now=now, zone=zone)
+
+    def test_a_skipped_or_repeated_midnight_is_settled_one_way(self):
+        now = utc(2026, 12, 3, 15, 47)
+        # 2026-03-08 00:00 does not exist: the end is the first instant
+        # after the skip, 01:00 daylight time. 2026-11-01 00:00 occurs
+        # twice: the end is the earlier of the two.
+        for date, end in (("2026-03-07", utc(2026, 3, 8, 3)),
+                          ("2026-10-31", utc(2026, 11, 1, 2))):
+            with self.subTest(date=date):
+                self.assert_window(
+                    ["run", "--date", date, "--lookback-hours", "24"],
+                    date, end - timedelta(hours=24), end, False, now=now,
+                    zone=MIDNIGHT_SHIFTS)
+
+    def test_a_date_the_host_calendar_skipped_is_refused(self):
+        if not os.path.exists("/usr/share/zoneinfo/Pacific/Apia"):
+            self.skipTest("the Pacific/Apia zoneinfo file is not installed")
+        # Samoa went from 2011-12-29 straight to 2011-12-31.
+        code, papers, _, reports, _, errors = self.run_main(
+            ["run", "--date", "2011-12-30"], zone="Pacific/Apia")
+
+        self.assertEqual(2, code)
+        self.assertIn("does not exist", errors)
+        papers.assert_not_called()
+        self.assertEqual({}, reports)
+
+    def test_an_option_window_beyond_the_datetime_range_is_a_usage_error(
+            self):
+        # The window of 0001-01-03 in Japan ends at 0001-01-03 15:00 UTC,
+        # 63 whole hours after the earliest representable datetime.
+        accepted = self.assert_window(
+            ["run", "--date", "0001-01-03", "--lookback-hours", "63"],
+            "0001-01-03", utc(1, 1, 1), utc(1, 1, 3, 15), False)
+        self.assertEqual(63, accepted["stats"]["lookback_hours"])
+        for raw in ("64", "0", "-1", "soon", str(10 ** 100)):
+            with self.subTest(raw=raw):
+                code, papers, _, reports, _, errors = self.run_main(
+                    ["run", "--date", "0001-01-03", "--lookback-hours", raw])
+                self.assertEqual(2, code)
+                self.assertIn("--lookback-hours", errors)
+                self.assertNotIn("Traceback", errors)
+                papers.assert_not_called()
+                self.assertEqual({}, reports)
+
+    def test_a_setting_window_beyond_the_datetime_range_fails_the_run(self):
+        code, papers, news, reports, logs, errors = self.run_main(
+            ["run", "--date", "0001-01-03"],
+            environment={"LOOKBACK_HOURS": "64"})
+
+        self.assertEqual(1, code)
+        log = "\n".join(logs)
+        self.assertIn("LOOKBACK_HOURS is above 63", log)
+        self.assertIn("representable UTC datetime", log)
+        self.assertNotIn("Traceback", log + errors)
+        papers.assert_not_called()
+        news.assert_not_called()
+        self.assertEqual({}, reports)
+
+    def test_a_valid_option_does_not_read_the_setting_it_replaces(self):
+        for raw in ("64", "soon"):
+            with self.subTest(raw=raw):
+                code, papers, _, reports, _, _ = self.run_main(
+                    ["run", "--date", "0001-01-03", "--lookback-hours", "24"],
+                    environment={"LOOKBACK_HOURS": raw})
+                self.assertEqual(0, code)
+                papers.assert_called_once()
+                self.assertEqual(
+                    24, reports["0001-01-03"]["stats"]["lookback_hours"])
+
+    def test_the_first_representable_day_bounds_the_window_by_its_end(self):
+        # The window of 0001-01-01 in Japan ends at 0001-01-01 15:00 UTC,
+        # so no more than 15 hours fit before it, whichever source the
+        # length comes from, and the default of 24 does not.
+        self.assert_window(
+            ["run", "--date", "0001-01-01", "--lookback-hours", "15"],
+            "0001-01-01", utc(1, 1, 1), utc(1, 1, 1, 15), False)
+        code, papers, _, reports, _, errors = self.run_main(
+            ["run", "--date", "0001-01-01", "--lookback-hours", "16"])
+        self.assertEqual(2, code)
+        self.assertIn("maximum of 15", errors)
+        papers.assert_not_called()
+        self.assertEqual({}, reports)
+
+        code, papers, _, reports, logs, errors = self.run_main(
+            ["run", "--date", "0001-01-01"])
+        self.assertEqual(1, code)
+        self.assertIn("LOOKBACK_HOURS is above 15", "\n".join(logs))
+        self.assertNotIn("Traceback", "\n".join(logs) + errors)
+        papers.assert_not_called()
+        self.assertEqual({}, reports)
+
+
+def snapshot(directory):
+    """ Return every file under directory with its bytes. """
+    files = {}
+    for root, _dirs, names in os.walk(directory):
+        for name in names:
+            path = os.path.join(root, name)
+            with open(path, "rb") as handle:
+                files[os.path.relpath(path, directory)] = handle.read()
+    return files
 
 
 if __name__ == "__main__":

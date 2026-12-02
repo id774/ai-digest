@@ -3,6 +3,10 @@
 {% block content %}
 <section class="report">
 <h2>{{ date }} のダイジェスト</h2>
+{% set period = collection_period(stats or {}) %}
+{% if period %}
+<p class="period">収集期間: {{ period }}</p>
+{% endif %}
 
 <figure class="summary">
 {% if standalone %}

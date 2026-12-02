@@ -6,11 +6,14 @@
 #
 #  Description:
 #  This module queries the public arXiv Atom API and returns the papers
-#  announced during the look back window for the configured categories.
+#  announced during the collection window for the configured categories.
 #
 #  The API is documented at https://info.arxiv.org/help/api/index.html.
 #  Results are requested sorted by submission date in descending order,
-#  so the age filter can stop as soon as older entries appear. arXiv
+#  so the age filter can stop as soon as older entries appear. A window
+#  that closed at the midnight after a past report date is also searched
+#  by its submittedDate range, widened to whole UTC minutes, and the
+#  exact window is applied to what comes back. arXiv
 #  asks clients to stay well below one request every three seconds. The
 #  collector issues a single request per category and sleeps in between.
 #
@@ -30,6 +33,9 @@
 #  - feedparser, requests
 #
 #  Version History:
+#  v1.8 2026-12-02
+#       Collect within the window the caller sets and search a past date's
+#       window by submittedDate, an incompatible change to run --date.
 #  v1.7 2026-11-11
 #       Avoid quoting rejected citation URLs in logs, including URL credentials.
 #  v1.6 2026-11-08
@@ -56,7 +62,7 @@ import calendar
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from urllib.parse import urlencode
 
 import feedparser
@@ -127,10 +133,44 @@ def _count_dated(raw_entries) -> int:
     return count
 
 
+def _minute_stamp(moment: datetime) -> str:
+    """ Return a UTC datetime in the YYYYMMDDHHMM form submittedDate takes. """
+    return "{0:04d}{1:02d}{2:02d}{3:02d}{4:02d}".format(
+        moment.year, moment.month, moment.day, moment.hour, moment.minute)
+
+
+def _search_query(category: str, start: Optional[datetime],
+                  end: Optional[datetime]) -> str:
+    """
+    Return the search_query of one category request.
+
+    Without a range it is the bare category, as it always was. With one,
+    the category is combined with a submittedDate range, which the API
+    reads in whole UTC minutes: the start is rounded down and the end up,
+    so the rounding can only widen the search and never lose an instant
+    of the window. What lies outside the exact window is dropped later.
+    """
+    search = "cat:{0}".format(category)
+    if start is None or end is None:
+        return search
+    first = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    end = end.astimezone(timezone.utc)
+    last = end.replace(second=0, microsecond=0)
+    if last < end:
+        last += timedelta(minutes=1)
+    return "{0} AND submittedDate:[{1} TO {2}]".format(
+        search, _minute_stamp(first), _minute_stamp(last))
+
+
 def _fetch_category(category: str, max_results: int, timeout: int,
-                    user_agent: str) -> Tuple[List, str]:
+                    user_agent: str, start: Optional[datetime] = None,
+                    end: Optional[datetime] = None) -> Tuple[List, str]:
     """
     Fetch the newest entries of a single arXiv category.
+
+    When start and end are given, the request is narrowed to papers
+    submitted in that range, rounded outward to whole minutes. The
+    order, the first position and the number of results stay the same.
 
     A response of HTTP 429 is treated as a temporary rate limit rather
     than an immediate category failure: the same category is retried
@@ -145,7 +185,7 @@ def _fetch_category(category: str, max_results: int, timeout: int,
         this one contributed nothing.
     """
     query = urlencode({
-        "search_query": "cat:{0}".format(category),
+        "search_query": _search_query(category, start, end),
         "start": 0,
         "max_results": max_results,
         "sortBy": "submittedDate",
@@ -187,7 +227,9 @@ def _fetch_category(category: str, max_results: int, timeout: int,
 
 def collect(categories: List[str], max_results: int, lookback_hours: int,
             timeout: int = 15,
-            user_agent: str = "ai-digest") -> CollectionResult:
+            user_agent: str = "ai-digest",
+            window_end: Optional[datetime] = None,
+            end_inclusive: bool = True) -> CollectionResult:
     """
     Collect recent arXiv papers.
 
@@ -195,9 +237,17 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
         categories: arXiv category identifiers such as 'cs.AI'.
         max_results: Maximum entries requested per category.
         lookback_hours: Only papers published within this many hours up
-            to now are kept. A future-dated paper is dropped.
+            to window_end are kept. A paper dated after it is dropped.
         timeout: HTTP timeout in seconds.
         user_agent: User-Agent header sent to arXiv.
+        window_end: Aware end of the window, fixed once by the caller
+            for every collector. None takes the current UTC time.
+        end_inclusive: True keeps a paper dated exactly at window_end,
+            the end of an ordinary run. False marks the window of a past
+            report date, closed at the midnight after it: a paper dated
+            at window_end is dropped, and each category is searched by
+            the submittedDate range of the window rather than for only
+            the newest papers.
 
     Returns:
         A CollectionResult whose entries have source_type 'paper' and
@@ -205,8 +255,10 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
         requested categories appear once. The counters tell how many
         categories failed and how many papers the readable ones offered.
     """
-    now = _utc_now()
-    threshold = now - timedelta(hours=lookback_hours)
+    end = window_end if window_end is not None else _utc_now()
+    threshold = end - timedelta(hours=lookback_hours)
+    search_start = None if end_inclusive else threshold
+    search_end = None if end_inclusive else end
     result = CollectionResult(sources_total=len(categories))
     entries: List[Entry] = []
     seen_urls = set()
@@ -215,7 +267,8 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
         if index > 0:
             time.sleep(REQUEST_INTERVAL)
         raw_entries, failure = _fetch_category(category, max_results, timeout,
-                                               user_agent)
+                                               user_agent, search_start,
+                                               search_end)
         if failure:
             result.sources_failed += 1
             result.failures.append("arXiv {0}: {1}".format(category, failure))
@@ -228,8 +281,8 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
                 logger.warning("dropping paper with unrepresentable "
                                "publication time from arXiv %s", category)
                 continue
-            if published > now:
-                # A future date is outside the window as well. Later
+            if published > end or (published == end and not end_inclusive):
+                # A date after the window is outside it as well. Later
                 # entries may still be in it, so keep scanning.
                 result.items_outside_window += 1
                 continue

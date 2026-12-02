@@ -206,7 +206,7 @@ Its URL is never printed in the override log.
 | `ARXIV_CATEGORIES` | `cs.AI,cs.LG,cs.CL,cs.CV,cs.CR` | arXiv categories to collect, comma separated: artificial intelligence, machine learning, computation and language, computer vision, and cryptography and security. |
 | `ARXIV_MAX_RESULTS` | `60` | Maximum entries fetched per category. |
 | `NEWS_FEED_URLS` | the seven feeds listed below | RSS or Atom feeds to collect, comma separated. Every non-empty item must be an absolute HTTPS URL without embedded credentials (`user:password@`), which are refused before collection without being printed. Blank disables news-feed collection. |
-| `LOOKBACK_HOURS` | `24` | How many hours before the collection time an entry may have been published. Future-dated entries are excluded. For `run`, the window must fit within the representable UTC datetime range. |
+| `LOOKBACK_HOURS` | `24` | Length of the collection window in hours, counted back from its end: the start of the run, or the midnight after a past `--date`. Entries dated after the end are excluded. For `run`, the window must fit within the representable UTC datetime range. See [Collecting a past date again](#collecting-a-past-date-again). |
 | `MAX_TOPICS` | `6` | Maximum topics per report, `1` through `6`. Six fills the summary image grid. report.json, the HTML and summary.png always describe the same topic set. |
 | `MAX_OUTPUT_TOKENS` | `8000` | Tokens the model may produce in one answer, on either API backend. A model that thinks before answering spends the same budget. |
 | `SUMMARIZER_TIMEOUT` | `180` | SDK HTTP timeout setting in seconds for each summarization attempt on either API backend. It is not a whole-attempt wall-clock deadline. See [Timeouts](#timeouts). |
@@ -241,10 +241,11 @@ shown. An explicit value that is not a whole number, or that is out of range,
 is refused instead of silently falling back to the default.
 `SUMMARIZER_MAX_RETRIES` accepts `0` and above. `MAX_TOPICS` accepts `1`
 through `6`. Every other numeric setting requires `1` or above. For `run`,
-`LOOKBACK_HOURS` must also be small enough to subtract from the current UTC
-time without passing the earliest representable datetime. The corresponding
-command-line option enforces the same range. `render` only uses the window
-for a stored report's period label and retains its positive-integer check.
+`LOOKBACK_HOURS` must also be small enough to subtract from the end of the
+window, the current UTC time or the midnight after a past `--date`, without
+passing the earliest representable datetime. The corresponding command-line
+option enforces the same range. `render` only uses the window for a stored
+report's period label and retains its positive-integer check.
 
 Source retrieval is HTTPS-only. Feed and scraper redirects are followed only
 while their resolved targets remain HTTPS. An HTTP downgrade is refused before
@@ -592,7 +593,7 @@ python cli.py run --lookback-hours 72   # widen the window instead of waiting
 
 ```sh
 python cli.py demo                    # build the bundled sample, no key needed
-python cli.py run --date 2026-07-25   # file the report under another date
+python cli.py run --date 2026-12-02 --lookback-hours 24   # collect a past day again
 python cli.py run --no-images         # skip scraping, generate every card
 python cli.py run --verbose           # debug level logging
 python cli.py render 2026-07-25       # rebuild HTML and PNG from stored JSON
@@ -610,7 +611,61 @@ kept.
 merely a `YYYY-MM-DD`-shaped string: `--date 2026-02-31` is refused by the
 parser with exit status `2`, before anything is collected or an API request is
 spent. Only the ASCII digits `0` to `9` are accepted, so a date written with
-full width digits is refused as well.
+full width digits is refused as well. `run --date` also refuses a date after
+today on the host's calendar the same way, since that day has not happened
+yet. `demo --date` and `render DATE` accept any real date.
+
+### Collecting a past date again
+
+`run --date` names the date a report is filed under and also the period it
+collects. The host's own calendar decides which of the three cases applies, in
+the host's local time zone:
+
+| `--date` | Report date | Window | End |
+|---|---|---|---|
+| left out | today | the `LOOKBACK_HOURS` up to the start of the run | included |
+| today | today | the same as leaving it out | included |
+| a past date | that date | the `LOOKBACK_HOURS` up to the midnight after that date | excluded |
+| a future date | none | refused with exit status `2` | |
+
+So a day whose run failed, because the network or a source was down past
+midnight, can be collected again once the cause is fixed:
+
+```sh
+python cli.py run --date 2026-12-02 --lookback-hours 24
+```
+
+On a host in Japan this collects what was published from 2026-12-02 00:00 up
+to, but not including, 2026-12-03 00:00 JST, which is 2026-12-01 15:00 to
+2026-12-02 15:00 UTC, and replaces `data/reports/2026-12-02/` as a whole once
+the new report is complete. `--lookback-hours 48` reaches back to 2026-12-01
+00:00 JST instead. The window is a number of real hours, and the midnight is the
+one the host's time zone has on that date, so a date with a daylight saving
+change is handled with the offset in effect then: when midnight occurs twice
+the earlier one ends the window, and when a change skips it the first instant
+after the change does. A date the host's calendar skipped, or a window that
+cannot be represented, is refused before anything is collected. An unattended
+run without `--date` works exactly as before: its window ends at the moment it
+started.
+
+This is an incompatible change to `run --date`, which used to file the report
+under the given date while still collecting the hours before the run. It
+collects the day again; it does not reproduce the report the original run
+would have written:
+
+- A feed lists only what its publisher still keeps, so an article that has
+  dropped off a feed cannot be collected any more, and one whose metadata has
+  changed is read as it is now.
+- arXiv is searched by the submission time of the window, but still returns at
+  most `ARXIV_MAX_RESULTS` papers per category, without paging.
+- The model answers anew, and `generated_at` records when the report was
+  actually built, not the date it is filed under.
+
+`report.json` records the window as `stats.collection_start` and
+`stats.collection_end`, UTC with the precision collected, and the HTML, the
+viewer and the summary image show it in UTC. A report written before this
+change keeps showing only its length. A past report is still not reproducible,
+so the archive still needs its backup.
 
 ### Overriding a setting for one run
 
@@ -637,8 +692,9 @@ command line is readable by every user of the host, through `ps`, so a
 credential stays in the environment or in `.env`.
 
 Values are validated by the parser, which refuses a look back window of `0`,
-a window outside the representable UTC datetime range, or a model name given
-to `--summarizer-backend`, and exits with status 2 without collecting anything.
+a window outside the representable UTC datetime range, a `run --date` after
+today, or a model name given to `--summarizer-backend`, and exits with status 2
+without collecting anything.
 A valid option is not affected by an invalid value of the same setting in the
 environment or `.env`. The other settings of the subcommand are still
 validated, and an invalid one ends the run with exit status 1.
@@ -692,7 +748,7 @@ depends on a run having succeeded.
 |---|---|
 | `0` | The command completed. `--help` and `--version` also end here |
 | `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, or a setting holds a value no backend can serve |
-| `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number. Nothing was collected and no request was spent |
+| `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was spent |
 
 `deploy/ai-digest.cron` redirects both stdout and stderr into
 `/var/log/ai-digest/run.log`, which turns these into the only monitoring the
@@ -796,12 +852,12 @@ python -m unittest discover -s tests -p "test_c*.py"             # modules match
 | `test_config.py` | environment driven settings and backend validation |
 | `test_config_scope.py` | scoped configuration loading per execution path |
 | `test_cli_options.py` | the command line overrides: one setting replaced at a time, list splitting, the absolute data directory, that every overridable name is a real field, that no credential has an option, and the values the parser refuses |
-| `test_cli_run.py` | run preflight refusing invalid effective settings before collection |
-| `test_collectors.py` | arXiv and RSS collection, look back window, partial source failures |
+| `test_cli_run.py` | run preflight refusing invalid effective settings before collection, and the report date and window `run --date` selects |
+| `test_collectors.py` | arXiv and RSS collection, look back window and the window a caller fixes, the arXiv submission date search of a past date, partial source failures |
 | `test_dedup.py` | title normalization and duplicate removal |
 | `test_transport.py` | the shared HTTPS-only request target and its redirect boundary |
 | `test_storage.py` | report persistence, corrupt report handling, date validation, path traversal refusal |
-| `test_report_publication.py` | staged publication and failure-atomic report replacement across run, demo and render |
+| `test_report_publication.py` | staged publication and failure-atomic report replacement across run, demo and render, and a past date collected again end to end |
 | `test_urls.py` | accepted URL schemes and neutralization of unsafe stored links |
 | `test_plain.py` | API free mechanical summarizer |
 | `test_anthropic_compat.py` | Claude tool use call and its response parsing |
@@ -812,7 +868,7 @@ python -m unittest discover -s tests -p "test_c*.py"             # modules match
 | `test_resolver.py` | ar5iv figure and Open Graph scraping |
 | `test_fallback.py` | line breaking of the fallback card: the configured width, an explicit break, the cap on the lines a card gets, and the ellipsis marking what was dropped |
 | `test_compose_image.py` | the legend of the composite daily image: the order it keeps, the entries a narrow row drops, and the cap on how many it lists |
-| `test_render_command.py` | the window a rebuilt image announces, read from the statistics the run stored rather than from the current configuration |
+| `test_render_command.py` | the window a rebuilt image and page announce, read from the statistics the run stored rather than from the current configuration |
 | `test_demo.py` | bundled demo report build |
 
 A passing suite says nothing about the feeds or the API being reachable. Those
@@ -936,7 +992,9 @@ from. Above it, the pipeline works from a list of `Entry` objects and does not
 care which source produced them.
 
 1. Write `ai_digest/collectors/<name>.py` exposing
-   `collect(..., lookback_hours, timeout, user_agent) -> CollectionResult`,
+   `collect(..., lookback_hours, timeout, user_agent, window_end,
+   end_inclusive) -> CollectionResult`, keeping what was published in the
+   window `cli.py` fixes for every collector,
    filling `Entry` with `source_type`, `title`, `url`, `summary`, `published`
    (ISO 8601, UTC) and `origin`.
 2. Export it from `ai_digest/collectors/__init__.py`.

@@ -44,12 +44,19 @@
 #      outside symlink, keeping the topic and report.json unchanged.
 #    - Render six stored topics, and fail with exit status 1, leaving the
 #      report files as they were, for seven.
+#    - Name the recorded UTC window in the rebuilt image and page, and in
+#      the viewer, only when it agrees with lookback_hours, fall back to
+#      the length for an older, malformed or demo report, and leave
+#      report.json and the topic images unchanged without collecting.
+#    - Render a stored future date, which only 'run' refuses.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Cover the recorded UTC collection window in render and the viewer.
 #  v1.2 2026-11-07
 #       Cover omission of a topic image outside its report directory from
 #       the standalone HTML, and a render of a report above six topics.
@@ -62,14 +69,18 @@
 ########################################################################
 
 import contextlib
+import importlib
 import os
 import re
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import datetime, timezone
 from unittest import mock
 
 import cli
+import config as config_module
 from ai_digest import Topic
 from ai_digest.render import build
 from ai_digest.storage import report_dir, save_report
@@ -256,6 +267,133 @@ class RecordedWindowTest(unittest.TestCase):
 
         self.assertEqual("demo", stored["stats"]["model"])
         self.assertNotIn("lookback_hours", stored["stats"])
+        self.assertNotIn("collection_start", stored["stats"])
+        self.assertNotIn("collection_end", stored["stats"])
+
+
+# A report of 2026-12-02 collected in Japan, as 'run' stores it now.
+WINDOW_STATS = {
+    "model": "plain",
+    "lookback_hours": 24,
+    "collection_start": "2026-12-01T15:00:00+00:00",
+    "collection_end": "2026-12-02T15:00:00+00:00",
+    "generated_at": "2026-12-03T01:47:00+00:00",
+}
+WINDOW = (datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+          datetime(2026, 12, 2, 15, tzinfo=timezone.utc))
+WINDOW_TEXT = ("2026-12-01 15:00:00 UTC から 2026-12-02 15:00:00 UTC まで"
+               "（24 時間）")
+
+
+class StoredWindowRenderTest(unittest.TestCase):
+    """
+    render and the viewer name the UTC start and end a report records,
+    and only when they agree with its lookback_hours. Anything else
+    keeps the length the report used to show, invents no instant, and
+    leaves report.json and the topic images exactly as they were.
+    """
+
+    CASES = (
+        ("new report", WINDOW_STATS, 24, WINDOW),
+        ("older report with a length", {"model": "plain",
+                                        "lookback_hours": 72}, 72, None),
+        ("older report without a length", {"model": "plain"}, 24, None),
+        ("start missing", dict(WINDOW_STATS, collection_start=None), 24,
+         None),
+        ("end missing", {key: value for key, value in WINDOW_STATS.items()
+                         if key != "collection_end"}, 24, None),
+        ("not a datetime", dict(WINDOW_STATS, collection_end="yesterday"),
+         24, None),
+        ("not UTC", dict(WINDOW_STATS,
+                         collection_end="2026-12-03T00:00:00+09:00",
+                         collection_start="2026-12-02T00:00:00+09:00"),
+         24, None),
+        ("no offset", dict(WINDOW_STATS,
+                           collection_end="2026-12-02T15:00:00",
+                           collection_start="2026-12-01T15:00:00"), 24, None),
+        ("disagreeing length", dict(WINDOW_STATS, lookback_hours=48), 48,
+         None),
+        ("non-integer length", dict(WINDOW_STATS, lookback_hours="24"), "24",
+         None),
+        ("demo", dict(WINDOW_STATS, model="demo"), None, None),
+    )
+
+    def render(self, stats):
+        """ Return the compose call, the HTML and the files before/after. """
+        with tempfile.TemporaryDirectory() as data:
+            save_report(data, DATE, [_topic("topic-1.png")], stats)
+            directory = report_dir(data, DATE)
+            with open(os.path.join(directory, "topic-1.png"), "wb") as handle:
+                handle.write(b"local bytes")
+            before = _files(directory)
+            config = replace(Config(), data_dir=data, lookback_hours=24)
+            args = cli.parse_args(["render", DATE])
+            with mock.patch.object(cli.compose_image, "compose") as compose, \
+                    mock.patch.object(cli.arxiv, "collect") as papers, \
+                    mock.patch.object(cli.news_rss, "collect") as news, \
+                    mock.patch.object(cli.summarizer, "summarize") as edit:
+                code = cli.command_render(args, config)
+            for stub in (papers, news, edit):
+                stub.assert_not_called()
+            after = _files(directory)
+        self.assertEqual(0, code)
+        return compose, after.get("index.html", b"").decode("utf-8"), \
+            before, after
+
+    def test_each_kind_of_stored_statistics(self):
+        for name, stats, hours, window in self.CASES:
+            with self.subTest(case=name):
+                compose, html, before, after = self.render(stats)
+
+                self.assertEqual(hours, compose.call_args.args[4])
+                self.assertEqual(window, compose.call_args.kwargs["window"])
+                if window is None:
+                    self.assertNotIn("収集期間", html)
+                else:
+                    self.assertIn("収集期間: " + WINDOW_TEXT, html)
+                for kept in ("report.json", "topic-1.png"):
+                    self.assertEqual(before[kept], after[kept])
+
+    def test_the_viewer_reads_the_same_way(self):
+        for name, stats, _hours, window in self.CASES:
+            with self.subTest(case=name), \
+                    tempfile.TemporaryDirectory() as data:
+                save_report(data, DATE, [_topic()], stats)
+                path = os.path.join(report_dir(data, DATE), "report.json")
+                with open(path, "rb") as handle:
+                    before = handle.read()
+                with mock.patch.dict(os.environ, {"DATA_DIR": data},
+                                     clear=True), \
+                        mock.patch.object(config_module, "load_dotenv",
+                                          None):
+                    viewer = (importlib.reload(sys.modules["app"])
+                              if "app" in sys.modules
+                              else importlib.import_module("app"))
+                page = viewer.app.test_client().get(
+                    "/reports/" + DATE).get_data(as_text=True)
+
+                self.assertEqual(window is not None,
+                                 ("収集期間: " + WINDOW_TEXT) in page)
+                with open(path, "rb") as handle:
+                    self.assertEqual(before, handle.read())
+
+    def test_a_stored_future_date_still_renders(self):
+        # The future-date refusal belongs to 'run' alone.
+        with tempfile.TemporaryDirectory() as data:
+            save_report(data, "2099-01-01", [_topic()], {"model": "demo"})
+            config = replace(Config(), data_dir=data)
+            args = cli.parse_args(["render", "2099-01-01"])
+            with mock.patch.object(cli.compose_image, "compose"):
+                self.assertEqual(0, cli.command_render(args, config))
+
+
+def _files(directory):
+    """ Return the bytes of every file directly inside directory. """
+    files = {}
+    for name in sorted(os.listdir(directory)):
+        with open(os.path.join(directory, name), "rb") as handle:
+            files[name] = handle.read()
+    return files
 
 
 if __name__ == "__main__":

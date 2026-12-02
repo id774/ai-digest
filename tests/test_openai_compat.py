@@ -61,12 +61,15 @@
 #    - Name the current backend when the openai package is missing.
 #    - Reject a missing, an empty and a whitespace-only base URL.
 #    - Build no SDK client when the base URL is missing.
+#    - Name the UTC start and end of a recorded window in the prompt.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Standard library only (the openai package is stubbed, never imported)
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Cover the UTC start and end of the collection window in the prompt.
 #  v1.2 2026-11-01
 #       Cover the shared paper and news candidate selection in the prompt
 #       and in citation restoration.
@@ -82,6 +85,7 @@ import json
 import sys
 import types
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -121,6 +125,24 @@ class PromptWindowTest(unittest.TestCase):
 
         request = client.chat.completions.create.call_args.kwargs
         self.assertIn("過去 72 時間", request["messages"][1]["content"])
+
+    def test_passes_the_recorded_window_through(self):
+        client = mock.Mock()
+        client.chat.completions.create.return_value = _response()
+        window = (datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+                  datetime(2026, 12, 2, 15, tzinfo=timezone.utc))
+        with mock.patch.object(openai_compat, "_build_client",
+                               return_value=client):
+            openai_compat.summarize([_entry()], api_key="k", model="m",
+                                    max_topics=6, lookback_hours=24,
+                                    window=window)
+
+        content = client.chat.completions.create.call_args.kwargs[
+            "messages"][1]["content"]
+        self.assertIn("以下は2026-12-01 15:00:00 UTC から "
+                      "2026-12-02 15:00:00 UTC まで（24 時間）に公開された",
+                      content)
+        self.assertNotIn("過去", content)
 
 
 class FunctionToolTest(unittest.TestCase):

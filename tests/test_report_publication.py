@@ -21,6 +21,11 @@
 #  needed. Every case uses a temporary directory as the archive and
 #  touches nothing under data/.
 #
+#  The past date cases drive cli.main() through both real collectors,
+#  with only the request and the feed parser replaced by fixtures, so
+#  that the window decides what is collected. They fix the clock and set
+#  TZ, so they need time.tzset().
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -51,12 +56,26 @@
 #      assets while replacing the derived artifacts.
 #    - 'run' with no --date files the report under the host's local
 #      calendar date, not UTC's, when the two disagree.
+#    - 'run' with a past --date, through both real collectors over a
+#      stubbed network, collects that day rather than the hours before
+#      the run, records its UTC window and when it was generated, and
+#      replaces only that day as a whole, twice, leaving other days.
+#    - Every failure of such a run, from no source read to a failed
+#      publication, exits 1 and leaves the archive byte for byte.
+#    - A partly failed collection, arXiv refused or out of HTTP 429
+#      retries, warns and publishes what the feeds offered.
+#    - The window reaches the HTML, the viewer, the summary image and the
+#      prompt of both API backends, and an offline smoke run goes from a
+#      past run through the viewer and render to an ordinary run.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.2 2026-12-02
+#       Cover collecting a past date again end to end, and take the local
+#       date from the clock 'run' reads once.
 #  v1.1 2026-09-23
 #       Cover an implicit report date filing under the host's local
 #       calendar date, not UTC's, when the two disagree.
@@ -65,15 +84,22 @@
 #
 ########################################################################
 
+import contextlib
+import importlib
 import io
 import json
 import os
+import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qsl
 
+import requests
 from PIL import Image
 
 import cli
@@ -194,26 +220,486 @@ class ImplicitReportDateTest(unittest.TestCase):
     day would find it.
     """
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "requires time.tzset")
     def test_files_the_report_under_the_local_date_not_utc(self):
-        # Local midday the day after a UTC instant that is still the
-        # previous UTC calendar day: the two dates disagree by exactly
-        # one day, so which one command_run() used is unambiguous.
-        local_now = datetime(2026, 8, 3, 12, 0, 0)
-        utc_now = datetime(2026, 8, 2, 15, 0, 0, tzinfo=timezone.utc)
-
-        class _FixedDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return utc_now if tz is not None else local_now
+        # 00:30 on 2026-08-03 in Japan is still 2026-08-02 in UTC: the
+        # two dates disagree by exactly one day, so which one
+        # command_run() used is unambiguous.
+        utc_now = datetime(2026, 8, 2, 15, 30, 0, tzinfo=timezone.utc)
 
         with tempfile.TemporaryDirectory() as data_dir:
             config = make_config(data_dir)
-            with mock.patch.object(cli, "datetime", _FixedDatetime):
+            with host_zone("JST-9"), \
+                    mock.patch.object(cli, "_now", return_value=utc_now):
                 status = run_with_stub_collection(
                     ["run", "--no-images"], config)
 
             self.assertEqual(0, status)
             self.assertEqual(["2026-08-03"], list_dates(data_dir))
+
+
+@contextlib.contextmanager
+def host_zone(zone, environment=None):
+    """ Run a block with TZ, and only the given variables, in effect. """
+    variables = dict(environment or {}, TZ=zone)
+    try:
+        with mock.patch.dict(os.environ, variables, clear=True):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
+
+
+def snapshot(directory):
+    """ Return every file under directory with its bytes. """
+    files = {}
+    for root, _dirs, names in os.walk(directory):
+        for name in names:
+            path = os.path.join(root, name)
+            with open(path, "rb") as handle:
+                files[os.path.relpath(path, directory)] = handle.read()
+    return files
+
+
+def utc(*fields):
+    """ Return an aware UTC datetime. """
+    return datetime(*fields, tzinfo=timezone.utc)
+
+
+def _load_viewer(directory):
+    """ Import app.py with DATA_DIR pointing at directory. """
+    import config as config_module
+
+    with mock.patch.dict(os.environ, {"DATA_DIR": directory}, clear=True), \
+            mock.patch.object(config_module, "load_dotenv", None):
+        if "app" in sys.modules:
+            return importlib.reload(sys.modules["app"])
+        return importlib.import_module("app")
+
+
+# 2026-12-03 10:47 on a host in Japan. The run collects 2026-12-02, whose
+# 24 hours end at 2026-12-03 00:00 JST, 2026-12-02 15:00 UTC.
+E2E_NOW = utc(2026, 12, 3, 1, 47)
+PAST_DATE = "2026-12-02"
+PAST_START = utc(2026, 12, 1, 15)
+PAST_END = utc(2026, 12, 2, 15)
+PERIOD_TEXT = ("2026-12-01 15:00:00 UTC から 2026-12-02 15:00:00 UTC まで"
+               "（24 時間）")
+CATEGORIES = ("cs.AI", "cs.LG", "cs.CL")
+FEEDS = ("https://feeds.test/one", "https://feeds.test/two",
+         "https://feeds.test/three")
+
+
+# Titles far enough apart that deduplication keeps every entry.
+TITLES = {
+    "https://arxiv.org/abs/late": "Sparse attention for long documents",
+    "https://arxiv.org/abs/window": "Robust reward models under shift",
+    "https://news.test/next-morning": "Chip maker opens a new data centre",
+    "https://news.test/window-early": "Open weights released for coding",
+    "https://news.test/at-midnight": "Regulator publishes safety guidance",
+    "https://news.test/window-noon": "Benchmark update for speech systems",
+    "https://news.test/old": "Quarterly survey of research labs",
+}
+
+
+def feed_item(url, published):
+    """ Return a parsed feed entry published at an aware datetime. """
+    return SimpleNamespace(link=url, title=TITLES[url],
+                           summary="One sentence about it.",
+                           published_parsed=published.timetuple())
+
+
+# What each source offers, newest first for arXiv as its API sorts.
+# Only the entries marked 'window' lie inside 2026-12-02 in Japan. The
+# rest lie inside the 24 hours before the moment of the run, which is
+# what a past --date used to collect.
+PAPERS = {
+    "cs.AI": [
+        feed_item("https://arxiv.org/abs/late", utc(2026, 12, 2, 23)),
+        feed_item("https://arxiv.org/abs/window", utc(2026, 12, 2, 10)),
+    ],
+    "cs.LG": [], "cs.CL": [],
+}
+ARTICLES = {
+    FEEDS[0]: [
+        feed_item("https://news.test/next-morning", utc(2026, 12, 2, 20)),
+        feed_item("https://news.test/window-early", utc(2026, 12, 1, 16)),
+        feed_item("https://news.test/at-midnight", PAST_END),
+    ],
+    FEEDS[1]: [feed_item("https://news.test/window-noon",
+                         utc(2026, 12, 2, 3))],
+    FEEDS[2]: [],
+}
+WINDOW_URLS = {"https://arxiv.org/abs/window",
+               "https://news.test/window-early",
+               "https://news.test/window-noon"}
+
+
+class _Response:
+    """ The response https_get() yields, carrying a key to the fixture. """
+
+    def __init__(self, key, status_code=200):
+        self.content = key.encode("utf-8")
+        self.status_code = status_code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exception):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError("{0} error".format(self.status_code))
+
+    def iter_content(self, chunk_size=None):
+        yield self.content
+
+
+class SourceFixture:
+    """
+    Stand in for the network under both real collectors.
+
+    statuses maps a category or a feed URL to the HTTP statuses its
+    requests answer with, in order, when it is not simply 200.
+    """
+
+    def __init__(self, papers=None, articles=None, statuses=None):
+        self.papers = PAPERS if papers is None else papers
+        self.articles = ARTICLES if articles is None else articles
+        self.statuses = {key: list(value)
+                         for key, value in (statuses or {}).items()}
+        self.urls = []
+
+    def get(self, url, _timeout, _user_agent, stream=False):
+        self.urls.append(url)
+        if url.startswith("https://export.arxiv.org/"):
+            query = dict(parse_qsl(url.partition("?")[2]))
+            key = query["search_query"].split()[0][len("cat:"):]
+        else:
+            key = url
+        pending = self.statuses.get(key)
+        status = pending.pop(0) if pending else 200
+        return _Response(key, status)
+
+    def parse(self, content):
+        key = content.decode("utf-8")
+        entries = self.papers.get(key, self.articles.get(key, []))
+        return SimpleNamespace(entries=list(entries), bozo=0,
+                               feed=SimpleNamespace(title="Feed"))
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "requires time.tzset")
+class PastDateRunTest(unittest.TestCase):
+    """
+    run --date with a past date, end to end: both real collectors over a
+    stubbed network, the plain or a stubbed API backend, and the real
+    publication into a temporary archive.
+    """
+
+    def run_cli(self, data_dir, argv, sources=None, environment=None):
+        """ Run cli.main() at E2E_NOW in Japan. Return (code, logs). """
+        sources = sources or SourceFixture()
+        with host_zone("JST-9", environment), \
+                mock.patch.object(cli, "_now", return_value=E2E_NOW,
+                                  create=True), \
+                mock.patch.object(cli.arxiv, "_utc_now",
+                                  return_value=E2E_NOW), \
+                mock.patch.object(cli.news_rss, "_utc_now",
+                                  return_value=E2E_NOW), \
+                mock.patch("config._dotenv_values", return_value={}), \
+                mock.patch("config.detect_font_path", return_value=None), \
+                mock.patch.object(cli.arxiv, "https_get",
+                                  side_effect=sources.get), \
+                mock.patch.object(cli.news_rss, "https_get",
+                                  side_effect=sources.get), \
+                mock.patch.object(cli.arxiv.feedparser, "parse",
+                                  side_effect=sources.parse), \
+                mock.patch.object(cli.arxiv.time, "sleep"), \
+                self.assertLogs("ai_digest", "INFO") as logs:
+            options = ["--data-dir", data_dir]
+            if argv[0] == "run":
+                options += ["--no-images",
+                            "--arxiv-categories", ",".join(CATEGORIES),
+                            "--news-feed-urls", ",".join(FEEDS)]
+            cli.logger.info("start")
+            code = cli.main(argv + options)
+        return code, "\n".join(logs.output)
+
+    def past_run(self, data_dir, sources=None, backend="plain",
+                 environment=None):
+        return self.run_cli(
+            data_dir, ["run", "--date", PAST_DATE, "--lookback-hours", "24",
+                       "--summarizer-backend", backend],
+            sources, environment)
+
+    def cited(self, data_dir, date=PAST_DATE):
+        report = load_report(data_dir, date)
+        return {source["url"] for topic in report["topics"]
+                for source in topic.sources}
+
+    def seed(self, data_dir):
+        """ Store the past date and its neighbours, with a stale image. """
+        for date in ("2026-11-15", "2026-12-01", PAST_DATE, "2026-12-03"):
+            save_report(data_dir, date, [make_topic(date)],
+                        {"run": "old", "lookback_hours": 24})
+        stale = os.path.join(report_dir(data_dir, PAST_DATE), "topic-9.png")
+        with open(stale, "wb") as handle:
+            handle.write(b"stale image data")
+        return stale
+
+    def neighbours(self, files):
+        return {name: content for name, content in files.items()
+                if not name.startswith(PAST_DATE)}
+
+    def test_collects_the_day_and_not_the_hours_before_the_run(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            code, log = self.past_run(data_dir)
+
+            self.assertEqual(0, code)
+            self.assertEqual(WINDOW_URLS, self.cited(data_dir))
+            stats = load_report(data_dir, PAST_DATE)["stats"]
+            self.assertEqual(PAST_START.isoformat(),
+                             stats["collection_start"])
+            self.assertEqual(PAST_END.isoformat(), stats["collection_end"])
+            self.assertEqual(24, stats["lookback_hours"])
+            self.assertEqual(E2E_NOW.isoformat(), stats["generated_at"])
+            self.assertIn("between 2026-12-01T15:00:00+00:00 and "
+                          "2026-12-02T15:00:00+00:00, end excluded", log)
+
+    def test_two_runs_replace_the_day_whole_and_leave_other_days(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            stale = self.seed(data_dir)
+            before = snapshot(data_dir)
+            published = []
+            for _ in range(2):
+                code, _log = self.past_run(data_dir)
+                self.assertEqual(0, code)
+                self.assertFalse(os.path.exists(stale))
+                self.assertEqual(WINDOW_URLS, self.cited(data_dir))
+                after = snapshot(data_dir)
+                self.assertEqual(self.neighbours(before),
+                                 self.neighbours(after))
+                published.append(sorted(
+                    name for name in after if name.startswith(PAST_DATE)))
+
+            self.assertEqual(published[0], published[1])
+            self.assertIn(os.path.join(PAST_DATE, "summary.png"),
+                          published[0])
+            self.assertIn(os.path.join(PAST_DATE, "index.html"),
+                          published[0])
+            self.assertIn(os.path.join(PAST_DATE, "topic-1.png"),
+                          published[0])
+            self.assertNotIn(os.path.join(PAST_DATE, "topic-9.png"),
+                             published[0])
+            self.assertEqual(["2026-12-03", PAST_DATE, "2026-12-01",
+                              "2026-11-15"], list_dates(data_dir))
+
+    def test_every_failure_keeps_the_stored_day_and_its_neighbours(self):
+        failed_sources = SourceFixture(statuses=dict(
+            {category: [403] for category in CATEGORIES},
+            **{feed: [500] for feed in FEEDS}))
+        outside = SourceFixture(
+            papers={"cs.AI": [feed_item("https://arxiv.org/abs/late",
+                                        utc(2026, 12, 2, 23))]},
+            articles={FEEDS[0]: [feed_item("https://news.test/old",
+                                           utc(2026, 11, 20))]})
+        cases = (
+            ("every source failed", failed_sources, None, True),
+            ("nothing inside the window", outside, None, True),
+            ("the summarizer raised", None,
+             mock.patch.object(cli.plain, "summarize",
+                               side_effect=RuntimeError("boom")), False),
+            ("no usable topic", None,
+             mock.patch.object(cli.plain, "summarize", return_value=[]),
+             False),
+            ("generation failed", None,
+             mock.patch("cli.compose_image.compose",
+                        side_effect=RuntimeError("boom")), False),
+            ("publication failed", None,
+             mock.patch("ai_digest.storage.os.rename",
+                        side_effect=OSError("simulated disk failure")),
+             False),
+        )
+        for name, sources, failure, unsummarized in cases:
+            with self.subTest(case=name), \
+                    tempfile.TemporaryDirectory() as data_dir:
+                self.seed(data_dir)
+                before = snapshot(data_dir)
+                with (failure or contextlib.nullcontext()), \
+                        mock.patch.object(cli.plain, "summarize",
+                                          wraps=cli.plain.summarize) \
+                        if failure is None else contextlib.nullcontext() \
+                        as watched:
+                    code, log = self.past_run(data_dir, sources)
+
+                self.assertEqual(1, code)
+                self.assertIn("ERROR", log)
+                self.assertEqual(before, snapshot(data_dir))
+                self.assertEqual(
+                    ["2026-11-15", "2026-12-01", PAST_DATE, "2026-12-03"],
+                    sorted(os.listdir(data_dir)))
+                if unsummarized:
+                    watched.assert_not_called()
+
+    def test_a_partly_failed_collection_publishes_what_was_read(self):
+        # Every arXiv category refuses with 403, and one exhausts its 429
+        # retries, while the three feeds answer.
+        for statuses in ({category: [403] for category in CATEGORIES},
+                         {"cs.AI": [429, 429, 429], "cs.LG": [403],
+                          "cs.CL": [403]}):
+            with self.subTest(statuses=statuses), \
+                    tempfile.TemporaryDirectory() as data_dir:
+                sources = SourceFixture(statuses=statuses)
+                code, log = self.past_run(data_dir, sources)
+
+                self.assertEqual(0, code)
+                self.assertIn("WARNING ai_digest.cli", log.replace(":", " "))
+                self.assertIn("continuing with 3 of 6 sources; 3 failed", log)
+                self.assertEqual({"https://news.test/window-early",
+                                  "https://news.test/window-noon"},
+                                 self.cited(data_dir))
+                arxiv_requests = [url for url in sources.urls
+                                  if "export.arxiv.org" in url]
+                self.assertEqual(
+                    len(CATEGORIES) + (2 if 429 in statuses["cs.AI"] else 0),
+                    len(arxiv_requests))
+
+    def test_the_period_reaches_html_viewer_and_image(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            code, _log = self.past_run(data_dir)
+            self.assertEqual(0, code)
+
+            directory = report_dir(data_dir, PAST_DATE)
+            with open(os.path.join(directory, "index.html"),
+                      encoding="utf-8") as handle:
+                html = handle.read()
+            self.assertIn("収集期間: " + PERIOD_TEXT, html)
+            self.assertNotIn("過去 24 時間", html)
+            with Image.open(os.path.join(directory, "summary.png")) as image:
+                self.assertEqual((1536, 1024), image.size)
+
+            viewer = _load_viewer(data_dir)
+            page = viewer.app.test_client().get(
+                "/reports/" + PAST_DATE).get_data(as_text=True)
+            self.assertIn("収集期間: " + PERIOD_TEXT, page)
+            self.assertNotIn("過去 24 時間", page)
+
+    def test_both_api_backends_are_told_the_same_period(self):
+        prompts = {}
+
+        def tool_input(candidates):
+            return {"topics": [{
+                "category": "分類", "title": "見出し",
+                "bullets": ["一つ目。", "二つ目。"],
+                "source_indexes": list(range(len(candidates)))}]}
+
+        def anthropic_client(*_args, **_kwargs):
+            def create(**request):
+                prompts["anthropic-compatible"] = (
+                    request["messages"][0]["content"])
+                return SimpleNamespace(
+                    content=[SimpleNamespace(
+                        type="tool_use", name="build_report",
+                        input=tool_input(WINDOW_URLS))],
+                    stop_reason="tool_use", id="m", model="m", usage=None)
+            return SimpleNamespace(messages=SimpleNamespace(create=create))
+
+        def openai_client(*_args, **_kwargs):
+            def create(**request):
+                prompts["openai-compatible"] = (
+                    request["messages"][1]["content"])
+                call = SimpleNamespace(function=SimpleNamespace(
+                    name="build_report",
+                    arguments=json.dumps(tool_input(WINDOW_URLS))))
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        finish_reason="tool_calls",
+                        message=SimpleNamespace(tool_calls=[call]))],
+                    id="r", model="m", usage=None)
+            return SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(
+                    create=create)))
+
+        environment = {"SUMMARIZER_API_KEY": "test-key",
+                       "SUMMARIZER_MODEL": "test-model",
+                       "SUMMARIZER_BASE_URL": "https://api.example.test/v1"}
+        with mock.patch.object(cli.summarizer, "_build_client",
+                               side_effect=anthropic_client), \
+                mock.patch.object(cli.openai_compat, "_build_client",
+                                  side_effect=openai_client), \
+                mock.patch.object(cli.openai_compat, "package_available",
+                                  return_value=True):
+            for backend in ("anthropic-compatible", "openai-compatible"):
+                with self.subTest(backend=backend), \
+                        tempfile.TemporaryDirectory() as data_dir:
+                    code, _log = self.past_run(data_dir, backend=backend,
+                                               environment=environment)
+                    self.assertEqual(0, code)
+                    stats = load_report(data_dir, PAST_DATE)["stats"]
+                    self.assertEqual(PAST_START.isoformat(),
+                                     stats["collection_start"])
+                    self.assertEqual(PAST_END.isoformat(),
+                                     stats["collection_end"])
+                    self.assertEqual("test-model", stats["model"])
+
+        for backend, prompt in prompts.items():
+            with self.subTest(prompt=backend):
+                self.assertIn("以下は" + PERIOD_TEXT + "に公開された", prompt)
+                self.assertNotIn("過去", prompt)
+        self.assertEqual(2, len(prompts))
+
+    def test_smoke_past_run_view_render_and_an_ordinary_run(self):
+        with tempfile.TemporaryDirectory() as data_dir:
+            code, _log = self.past_run(data_dir)
+            self.assertEqual(0, code)
+            directory = report_dir(data_dir, PAST_DATE)
+            stored = load_report(data_dir, PAST_DATE)
+            with open(os.path.join(directory, "report.json"), "rb") as handle:
+                stored_bytes = handle.read()
+            topic_images = {name: content for name, content
+                            in snapshot(directory).items()
+                            if name.startswith("topic-")}
+            self.assertEqual(len(stored["topics"]), len(topic_images))
+            self.assertEqual(len(stored["topics"]),
+                             stored["stats"]["topics"])
+
+            viewer = _load_viewer(data_dir)
+            client = viewer.app.test_client()
+            self.assertEqual(200, client.get("/reports/" + PAST_DATE)
+                             .status_code)
+            self.assertEqual(200, client.get(
+                "/reports/" + PAST_DATE + "/image").status_code)
+
+            with mock.patch.object(cli.arxiv, "collect") as papers, \
+                    mock.patch.object(cli.news_rss, "collect") as news:
+                code, _log = self.run_cli(data_dir, ["render", PAST_DATE])
+            self.assertEqual(0, code)
+            papers.assert_not_called()
+            news.assert_not_called()
+            after = snapshot(directory)
+            self.assertEqual(stored_bytes, after["report.json"])
+            for name, content in topic_images.items():
+                self.assertEqual(content, after[name])
+            with open(os.path.join(directory, "index.html"),
+                      encoding="utf-8") as handle:
+                self.assertIn(PERIOD_TEXT, handle.read())
+
+            # The ordinary run of the same moment files today's report,
+            # with the 24 hours up to the moment it started.
+            code, _log = self.run_cli(
+                data_dir, ["run", "--summarizer-backend", "plain"])
+            self.assertEqual(0, code)
+            today = load_report(data_dir, "2026-12-03")["stats"]
+            self.assertEqual(utc(2026, 12, 2, 1, 47).isoformat(),
+                             today["collection_start"])
+            self.assertEqual(E2E_NOW.isoformat(), today["collection_end"])
+            self.assertEqual({"https://arxiv.org/abs/late",
+                              "https://arxiv.org/abs/window",
+                              "https://news.test/next-morning",
+                              "https://news.test/at-midnight",
+                              "https://news.test/window-noon"},
+                             self.cited(data_dir, "2026-12-03"))
 
 
 class RunSameDateTest(unittest.TestCase):

@@ -41,12 +41,17 @@
 #    - Accept lookback_hours=None, for a demo report, without raising.
 #    - Fall back to the plain color panel, instead of opening the path,
 #      for a stored image naming a traversal escape or an absolute path.
+#    - Draw the UTC start and end of a recorded window in the header and
+#      its length in the footer, never the hours before now, keep the
+#      former texts without one, and fit both texts in the fixed layout.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Pillow
 #
 #  Version History:
+#  v1.3 2026-12-02
+#       Cover the UTC collection window drawn in the header and the footer.
 #  v1.2 2026-09-23
 #       Cover a dynamic, malformed-URL-safe データソース label, a None
 #       lookback, and refusing a decompression bomb or unsafe image path.
@@ -60,9 +65,12 @@
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
+from unittest import mock
 
 from PIL import Image, ImageDraw, ImageFont
 
+import config
 from ai_digest import Topic
 from ai_digest.render import compose_image
 
@@ -273,6 +281,110 @@ class DemoPeriodRenderTest(unittest.TestCase):
                 "2026-08-04", [self.topic()], directory, lookback_hours=None)
 
             self.assertTrue(os.path.isfile(output_path))
+
+
+WINDOW = (datetime(2026, 12, 1, 15, tzinfo=timezone.utc),
+          datetime(2026, 12, 2, 15, tzinfo=timezone.utc))
+
+
+def _cjk_font():
+    """ Return an installed font that draws Japanese, or None. """
+    candidates = [path for path in config.CJK_FONT_CANDIDATES
+                  if os.path.isfile(path)]
+    for root, _dirs, names in os.walk("/usr/share/fonts"):
+        for name in sorted(names):
+            lowered = name.lower()
+            if (lowered.endswith((".ttc", ".otf", ".ttf"))
+                    and any(mark in lowered for mark in
+                            ("cjk", "wqy", "jp", "gothic"))):
+                candidates.append(os.path.join(root, name))
+    for path in candidates:
+        if config.is_usable_font_path(path):
+            return path
+    return None
+
+
+class CollectionWindowImageTest(unittest.TestCase):
+    """
+    A report that records its UTC window names it in the header and its
+    length in the footer, without the hours before now, and both texts
+    fit the space the fixed layout gives them.
+    """
+
+    def topics(self, count=6):
+        return [Topic(category="分類{0}".format(index),
+                      title="見出し{0}".format(index),
+                      bullets=["一つ目。", "二つ目。"],
+                      sources=[{"title": "s",
+                                "url": "https://arxiv.org/abs/1"}])
+                for index in range(count)]
+
+    def drawn(self, **kwargs):
+        """ Return every string compose() draws, and the output path. """
+        texts = []
+        original = ImageDraw.ImageDraw.text
+
+        def record(draw, position, text, *args, **options):
+            texts.append(text)
+            return original(draw, position, text, *args, **options)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(ImageDraw.ImageDraw, "text", record):
+            path = compose_image.compose("2026-12-02", self.topics(),
+                                         directory, _cjk_font(), **kwargs)
+            with Image.open(path) as image:
+                size = image.size
+        return texts, size
+
+    def test_the_texts_of_each_kind_of_report(self):
+        self.assertEqual(
+            ("収集期間: 2026-12-01 15:00:00 UTC 〜 2026-12-02 15:00:00 UTC"
+             "（24 時間）", "24 時間"),
+            compose_image._period_texts(24, WINDOW))
+        self.assertEqual(
+            ("過去 24 時間の AI 関連論文・ニュースを収集・整理",
+             "過去 24 時間"),
+            compose_image._period_texts(24, None))
+        self.assertEqual(
+            (compose_image.HEADER_SUBTITLE_DEMO,
+             compose_image.PERIOD_TEXT_DEMO),
+            compose_image._period_texts(None, WINDOW))
+
+    def test_the_window_is_drawn_instead_of_the_hours_before_now(self):
+        texts, size = self.drawn(lookback_hours=24, window=WINDOW)
+
+        self.assertEqual((compose_image.CANVAS_WIDTH,
+                          compose_image.CANVAS_HEIGHT), size)
+        self.assertIn(compose_image._period_texts(24, WINDOW)[0], texts)
+        self.assertIn("24 時間", texts)
+        self.assertFalse(any("過去" in text for text in texts))
+
+    def test_without_a_window_the_former_texts_are_drawn(self):
+        texts, _size = self.drawn(lookback_hours=72)
+
+        self.assertIn("過去 72 時間の AI 関連論文・ニュースを収集・整理", texts)
+        self.assertIn("過去 72 時間", texts)
+
+    def test_the_texts_fit_their_place_in_the_layout(self):
+        font_path = _cjk_font()
+        if font_path is None:
+            self.skipTest("no font that draws Japanese is installed")
+        draw = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        subtitle, period = compose_image._period_texts(24, WINDOW)
+        subtitle_width = compose_image.text_size(
+            draw, subtitle, compose_image.load_font(font_path, 18))[0]
+        badge_width = compose_image.text_size(
+            draw, compose_image.LABEL_TEXT,
+            compose_image.load_font(font_path, 22))[0] + 28
+        # The legend shares the subtitle's row up to the badge column.
+        legend_room = (compose_image.CANVAS_WIDTH - compose_image.MARGIN
+                       - (compose_image.MARGIN + subtitle_width + 24))
+        self.assertGreater(legend_room, 3 * badge_width)
+        column = ((compose_image.CANVAS_WIDTH - 2 * compose_image.MARGIN)
+                  // (2 + len(compose_image.FOOTER_STATIC_ITEMS)))
+        period_width = compose_image.text_size(
+            draw, period, compose_image.load_font(font_path, 18))[0]
+        self.assertLess(period_width + 20, column)
 
 
 if __name__ == "__main__":

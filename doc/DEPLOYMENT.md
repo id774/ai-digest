@@ -343,8 +343,10 @@ EOF
 
 **Back up `DATA_DIR`.** It is the archive, and nothing else holds it: a report
 is not reproducible after the fact, because the feeds have moved on and the
-model would answer differently. It is plain files, so any file level backup
-serves:
+model would answer differently. Collecting a past date again, described under
+[When a run fails](#when-a-run-fails), writes a new report for that day; it
+does not bring the earlier one back, and it replaces it once it succeeds. It is
+plain files, so any file level backup serves:
 
 ```sh
 sudo -u ai-digest tar czf /var/backups/ai-digest-$(date +%F).tar.gz \
@@ -376,3 +378,21 @@ telling apart before reaching for a setting:
 way to test everything downstream of the summarizer while it is being sorted
 out. [When something fails](../README.md#when-something-fails) lists the exit
 codes and the log lines in full.
+
+Once the cause is fixed, a day whose scheduled run failed can be collected
+again by naming it, with the window length the schedule uses:
+
+```sh
+sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py run --date 2026-12-02 --lookback-hours 24'
+```
+
+A past date collects the `LOOKBACK_HOURS` before the midnight after it in the
+host's time zone, that midnight excluded: on a host in Japan, 2026-12-02 00:00
+up to 2026-12-03 00:00 JST. Today's date, or none, collects the hours before the
+run as the schedule does, and a later date is refused. The report of that date
+is replaced as a whole only when the new one is complete, and a failure leaves
+whatever it held, and every other date, as it was. The result is what the
+sources still offer for that day, which may be less than they offered then: a
+feed drops older articles, and arXiv still returns at most
+`ARXIV_MAX_RESULTS` papers per category. Take a backup first if the report
+already stored for that date must be kept.

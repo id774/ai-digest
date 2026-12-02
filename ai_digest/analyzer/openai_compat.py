@@ -32,6 +32,9 @@
 #  - openai, installed separately: pip install openai
 #
 #  Version History:
+#  v1.7 2026-12-02
+#       Name the UTC start and end of the collection window in the prompt,
+#       like the Anthropic path.
 #  v1.6 2026-11-01
 #       Use the shared paper and news candidate selection of summarizer.py
 #       instead of the first 60 entries.
@@ -57,7 +60,8 @@
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
 
 from ai_digest import Entry, Topic
 from ai_digest.analyzer.summarizer import (BUILD_REPORT_TOOL,
@@ -198,7 +202,9 @@ def summarize(entries: List[Entry], api_key: str, model: str,
               max_retries: Optional[int] = None,
               max_output_tokens: int = MAX_OUTPUT_TOKENS,
               timeout: int = DEFAULT_TIMEOUT,
-              lookback_hours: int = DEFAULT_LOOKBACK_HOURS) -> List[Topic]:
+              lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
+              window: Optional[Tuple[datetime, datetime]] = None
+              ) -> List[Topic]:
     """
     Cluster and summarize collected entries over Chat Completions.
 
@@ -215,8 +221,10 @@ def summarize(entries: List[Entry], api_key: str, model: str,
         max_output_tokens: Tokens the model may produce in one answer.
         timeout: SDK HTTP timeout setting for each attempt, not a hard
             wall-clock limit. Retries and their delays add elapsed time.
-        lookback_hours: Age limit the collectors applied, named in the
-            prompt so that it matches the material actually sent.
+        lookback_hours: Length of the window the collectors applied,
+            named in the prompt so that it matches the material sent.
+        window: UTC start and end of that window, named in the prompt
+            beside lookback_hours. None names only the hours.
 
     Returns:
         Topics in decreasing order of importance, without images yet.
@@ -239,7 +247,7 @@ def summarize(entries: List[Entry], api_key: str, model: str,
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user",
              "content": build_prompt(candidates, max_topics,
-                                     lookback_hours)},
+                                     lookback_hours, window)},
         ],
         tools=[build_function_tool()],
         tool_choice="required",
