@@ -711,8 +711,10 @@ chooses to run, not a retention period the application enforces.
   end the command with exit status `1` and an error naming the cause.
   Removal stops at the first failure, after saying which reports were already
   removed. A mount found during the recheck refuses the removal before deletion
-  starts. A report that changed after it was listed is not removed. A directory
-  whose removal failed may be partly removed, and nothing removed is restored.
+  starts. A candidate that no longer qualifies as a removable report at its
+  recheck is refused. The recheck establishes eligibility, not the identity or
+  contents of the report selected earlier. A directory whose removal failed
+  may be partly removed, and nothing removed is restored.
   A value of days that is not a positive whole number is refused by the command
   line with exit status `2`.
 - **What stays as it is.** No endpoint, network, credential, font or batch

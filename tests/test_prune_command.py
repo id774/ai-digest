@@ -51,7 +51,7 @@
 #    - Fail with exit status 1 on a missing, non-directory or unreadable
 #      archive, creating nothing, and succeed on an empty one.
 #    - Stop at the first failed deletion, naming what was deleted, and
-#      refuse a candidate that changed after it was listed.
+#      refuse a candidate whose report.json became corrupt after listing.
 #    - Fail with exit status 1, deleting nothing in either mode, when a
 #      candidate's report.json cannot be examined, opened or read, even
 #      after lstat() succeeded, or when the archive cannot be examined
@@ -632,7 +632,7 @@ class ArchiveErrorTest(PruneTestCase):
 
 
 class DeletionFailureTest(PruneTestCase):
-    """ V09: the first failure stops, and a changed candidate is kept. """
+    """ V09: stop at the first failure, keeping a corrupt candidate. """
 
     DATES = ("2026-09-01", "2026-09-02", "2026-09-03")
 
@@ -661,7 +661,7 @@ class DeletionFailureTest(PruneTestCase):
                       "and the remaining 1 were not attempted", log)
         self.assertEqual(without(before, "2026-09-01"), snapshot(self.root))
 
-    def test_a_candidate_that_changed_is_not_deleted(self):
+    def test_a_candidate_that_became_corrupt_is_not_deleted(self):
         self.make(*self.DATES)
         real = cli.prunable_dates
 
