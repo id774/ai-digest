@@ -538,9 +538,9 @@ def stored_collection_window(stats: Dict[str, Any]
     lookback_hours. They are trusted for display only when both are UTC
     datetimes and lie exactly lookback_hours apart. A report written
     before they existed, a demo report, or statistics edited into
-    disagreement yield None, so the caller shows only the length of the
-    window, as it always did, and never an instant inferred from the
-    rest. The statistics themselves are left as they are.
+    disagreement yield None, so the caller can show a valid length
+    alone, never an instant inferred from the rest. The statistics
+    themselves are left as they are.
     """
     if stats.get("model") == "demo":
         return None

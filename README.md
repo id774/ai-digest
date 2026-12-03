@@ -666,9 +666,14 @@ would have written:
 
 `report.json` records the window as `stats.collection_start` and
 `stats.collection_end`, UTC with the precision collected, and the HTML, the
-viewer and the summary image show it in UTC. A report written before this
-change keeps showing only its length. A past report is still not reproducible,
-so the archive still needs its backup.
+viewer and the summary image show it in UTC when the recorded window is valid.
+Without a valid UTC window, the summary image shows a valid recorded length,
+or the configured length for an older report without `lookback_hours`. An
+invalid recorded length is shown as unknown, not as a demo or a configured
+length. A demo is identified by its model. The HTML and viewer omit the UTC
+period line when it cannot be established, and the stored statistics stay as
+they are. A past report is still not reproducible, so the archive still needs
+its backup.
 
 ### Pruning old reports
 

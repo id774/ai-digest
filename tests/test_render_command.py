@@ -45,9 +45,9 @@
 #    - Render six stored topics, and fail with exit status 1, leaving the
 #      report files as they were, for seven.
 #    - Name the recorded UTC window in the rebuilt image and page, and in
-#      the viewer, only when it agrees with lookback_hours, fall back to
-#      the length for an older, malformed or demo report, and leave
-#      report.json and the topic images unchanged without collecting.
+#      the viewer, only when it agrees with lookback_hours, keep a valid
+#      length, fall back only for a missing length, distinguish an invalid
+#      length from a demo, and preserve report.json and topic images.
 #    - Render a stored future date, which only 'run' refuses.
 #
 #  Requirements:
@@ -55,6 +55,8 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.4 2026-12-03
+#       Cover invalid stored collection lengths without changing reports.
 #  v1.3 2026-12-02
 #       Cover the recorded UTC collection window in render and the viewer.
 #  v1.2 2026-11-07
@@ -288,9 +290,11 @@ WINDOW_TEXT = ("2026-12-01 15:00:00 UTC から 2026-12-02 15:00:00 UTC まで"
 class StoredWindowRenderTest(unittest.TestCase):
     """
     render and the viewer name the UTC start and end a report records,
-    and only when they agree with its lookback_hours. Anything else
-    keeps the length the report used to show, invents no instant, and
-    leaves report.json and the topic images exactly as they were.
+    and only when they agree with its lookback_hours. A valid length
+    alone keeps its former text; a missing length uses the configured
+    value, a malformed length names an unknown period, and a demo
+    names the sample. No instant is inferred, and report.json and the
+    topic images stay exactly as they were.
     """
 
     CASES = (
@@ -313,9 +317,23 @@ class StoredWindowRenderTest(unittest.TestCase):
                            collection_start="2026-12-01T15:00:00"), 24, None),
         ("disagreeing length", dict(WINDOW_STATS, lookback_hours=48), 48,
          None),
-        ("non-integer length", dict(WINDOW_STATS, lookback_hours="24"), "24",
+        ("non-integer length", dict(WINDOW_STATS, lookback_hours="24"), 0,
          None),
+        ("null length", dict(WINDOW_STATS, lookback_hours=None), 0, None),
+        ("true length", dict(WINDOW_STATS, lookback_hours=True), 0, None),
+        ("false length", dict(WINDOW_STATS, lookback_hours=False), 0, None),
+        ("zero length", dict(WINDOW_STATS, lookback_hours=0), 0, None),
+        ("negative length", dict(WINDOW_STATS, lookback_hours=-24), 0, None),
+        ("float length", dict(WINDOW_STATS, lookback_hours=24.0), 0, None),
+        ("fractional length", dict(WINDOW_STATS, lookback_hours=24.5), 0,
+         None),
+        ("list length", dict(WINDOW_STATS, lookback_hours=[24]), 0, None),
+        ("object length", dict(WINDOW_STATS, lookback_hours={"hours": 24}),
+         0, None),
         ("demo", dict(WINDOW_STATS, model="demo"), None, None),
+        ("demo with invalid length", dict(WINDOW_STATS, model="demo",
+                                          lookback_hours=None), None, None),
+        ("demo without length", {"model": "demo"}, None, None),
     )
 
     def render(self, stats):
@@ -346,7 +364,14 @@ class StoredWindowRenderTest(unittest.TestCase):
                 compose, html, before, after = self.render(stats)
 
                 self.assertEqual(hours, compose.call_args.args[4])
+                if hours is not None:
+                    self.assertIs(type(compose.call_args.args[4]), int)
                 self.assertEqual(window, compose.call_args.kwargs["window"])
+                if hours == 0:
+                    self.assertEqual(
+                        ("収集期間: 不明", "不明"),
+                        cli.compose_image._period_texts(
+                            compose.call_args.args[4], window))
                 if window is None:
                     self.assertNotIn("収集期間", html)
                 else:
@@ -374,6 +399,8 @@ class StoredWindowRenderTest(unittest.TestCase):
 
                 self.assertEqual(window is not None,
                                  ("収集期間: " + WINDOW_TEXT) in page)
+                if window is None:
+                    self.assertNotIn("収集期間", page)
                 with open(path, "rb") as handle:
                     self.assertEqual(before, handle.read())
 
