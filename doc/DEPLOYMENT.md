@@ -370,14 +370,19 @@ sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py prune --ap
 
 The first command only lists the reports older than the days kept, 90 by
 default or `--keep-days N`, counted on the host's local calendar with today
-included. The second deletes those date directories and nothing else. It makes
-no API request and costs nothing. Deletion cannot be undone, and collecting a
-date again does not bring its report back, so take the backup above first if
-any of those reports must be kept. Run it at a time when the scheduled batch is
-not running and no `run`, `demo` or `render` is writing to the archive, because
-nothing locks the archive against two commands writing to it at once. The viewer
-can keep serving meanwhile. Pruning is not meant to be scheduled: it is run when
-an operator decides to.
+included. The second deletes the selected date directories. A mount at or
+below a date directory excludes that whole report, including bind mounts and
+mounted files.
+Prune needs readable Linux `/proc/self/mountinfo` to check that boundary.
+It makes no API request and costs nothing. Deletion cannot be undone, and
+collecting a date again does not bring its report back, so take the backup
+above first if any of those reports must be kept.
+Run it at a time when the scheduled batch is not running and no `run`, `demo`,
+`render` or other `prune` is writing to the archive, because nothing locks the
+archive against two commands writing to it at once. Keep the archive's mount
+layout unchanged for the whole command; prune does not lock the mount namespace.
+The viewer can keep serving meanwhile. Pruning is not meant to be scheduled: it
+is run when an operator decides to.
 
 ## When a run fails
 

@@ -44,8 +44,10 @@
 #      --keep-days with exit status 2 before reading any setting.
 #    - Leave alone everything that is not a report, and remove an old
 #      report in an older format like any other.
-#    - Never follow a symbolic link, and never remove a mount point,
-#      told apart by device and inode against the archive.
+#    - Never follow a symbolic link during deletion or remove a report with
+#      a mount at or below it, including a same-filesystem bind mount.
+#    - Stop on unknown mount state before deleting a candidate, and recheck
+#      mountinfo just before each removal.
 #    - Fail with exit status 1 on a missing, non-directory or unreadable
 #      archive, creating nothing, and succeed on an empty one.
 #    - Stop at the first failed deletion, naming what was deleted, and
@@ -67,6 +69,8 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.1 2026-12-03
+#       Cover bind mounts, nested mounts and unreadable mount information.
 #  v1.0 2026-12-02
 #       Initial release.
 #
@@ -169,6 +173,32 @@ def without(tree, *dates):
                        or key.startswith(os.path.join("archive", date)
                                          + os.sep)
                        for date in dates)}
+
+
+def mount_table(*targets):
+    """ Build a Linux mount table with the given mount targets. """
+    records = [b"36 25 8:1 / / rw - ext4 /dev/test rw\n"]
+    for identifier, target in enumerate(targets, 37):
+        path = os.fsencode(os.path.realpath(target))
+        for character, escape in ((b"\\", rb"\134"), (b" ", rb"\040"),
+                                  (b"\t", rb"\011"), (b"\n", rb"\012")):
+            path = path.replace(character, escape)
+        records.append(b"%d 36 8:1 / %s rw - ext4 /dev/test rw\n"
+                       % (identifier, path))
+    return b"".join(records)
+
+
+def mountinfo_open(read_table):
+    """ Replace only mountinfo, leaving all other opens real. """
+    real_open = open
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/proc/self/mountinfo":
+            return io.BytesIO(read_table())
+        return real_open(path, *args, **kwargs)
+
+    return mock.patch.object(storage, "open", create=True,
+                             side_effect=fake_open)
 
 
 @unittest.skipUnless(hasattr(time, "tzset"), "requires time.tzset")
@@ -519,6 +549,36 @@ class NotAReportTest(PruneTestCase):
             self.outside, "2026-01-08", "report.json")))
 
 
+    def test_mounts_exclude_the_whole_report(self):
+        self.make("2026-09-01", "2026-09-02", "2026-09-03")
+        mounted_date = os.path.join(self.archive, "2026-09-01")
+        nested = os.path.join(self.archive, "2026-09-02", "nested")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "sentinel.txt"), "wb") as handle:
+            handle.write(b"must also stay")
+        data = mount_table(mounted_date, nested)
+        before = snapshot(self.root)
+
+        with mountinfo_open(lambda: data):
+            code, output, _errors, _log = self.prune([])
+            self.assertEqual(0, code)
+            self.assertEqual(["2026-09-03"], self.listed(output))
+            self.assertEqual(before, snapshot(self.root))
+
+            code, output, _errors, _log = self.prune(["--apply"])
+            self.assertEqual(0, code)
+            self.assertEqual(["2026-09-03"], self.listed(output))
+            self.assertIn("deleted 1 of 1 reports", output)
+            after = without(before, "2026-09-03")
+            self.assertEqual(after, snapshot(self.root))
+
+            code, output, _errors, _log = self.prune(["--apply"])
+            self.assertEqual(0, code)
+            self.assertEqual([], self.listed(output))
+            self.assertIn("deleted 0 of 0 reports", output)
+            self.assertEqual(after, snapshot(self.root))
+
+
 class ArchiveErrorTest(PruneTestCase):
     """ V08: an archive that cannot be read, and an empty one. """
 
@@ -647,6 +707,74 @@ class ReportReadErrorTest(PruneTestCase):
     """
 
     DATES = ("2026-09-01", "2026-09-02", "2026-09-03")
+
+    def test_mountinfo_failure_stops_both_modes(self):
+        self.make(*self.DATES)
+        before = snapshot(self.root)
+        data = mount_table()
+        for failure, cause in (
+                (FileNotFoundError(errno.ENOENT, "No such file"),
+                 "No such file"),
+                (PermissionError(errno.EACCES, "Permission denied"),
+                 "Permission denied"),
+                (OSError(errno.EIO, "Input/output error"),
+                 "Input/output error"),
+                (b"malformed record\n", "invalid /proc/self/mountinfo")):
+            for argv in ([], ["--apply"]):
+                read_table = mock.Mock(side_effect=(data, failure))
+                with self.subTest(cause=cause, argv=argv), \
+                        mountinfo_open(read_table), \
+                        mock.patch.object(storage.shutil,
+                                          "rmtree") as rmtree:
+                    code, output, _errors, log = self.prune(argv)
+
+                    self.assertEqual(1, code)
+                    self.assertEqual("", output)
+                    self.assertIn("ERROR ai_digest.cli",
+                                  log.replace(":", " "))
+                    self.assertIn("2026-09-02", log)
+                    self.assertIn("/proc/self/mountinfo", log)
+                    self.assertIn(cause, log)
+                    self.assertEqual(2, read_table.call_count)
+                    rmtree.assert_not_called()
+                    self.assertEqual(before, snapshot(self.root))
+
+    def test_mountinfo_is_read_again_before_deletion(self):
+        data = mount_table()
+        target = os.path.join(os.path.realpath(self.archive), "2026-09-02")
+        nested = os.path.join(target, "topic-1.png")
+        no_longer_stored = "no longer names a stored report"
+        for label, failure, cause in (
+                ("date mount", mount_table(target), no_longer_stored),
+                ("nested mount", mount_table(nested), no_longer_stored),
+                ("read failure", OSError(errno.EIO, "Input/output error"),
+                 "cannot read /proc/self/mountinfo: [Errno 5] Input/output error")):
+            with self.subTest(failure=label):
+                self.make(*self.DATES)
+                before = snapshot(self.root)
+                read_table = mock.Mock(side_effect=(data, data, data, data,
+                                                    failure))
+                with mountinfo_open(read_table), \
+                        mock.patch.object(storage.shutil, "rmtree",
+                                          wraps=shutil.rmtree) as rmtree:
+                    code, output, _errors, log = self.prune(["--apply"])
+
+                self.assertEqual(1, code)
+                self.assertEqual(list(self.DATES), self.listed(output))
+                self.assertIn("deleted 2026-09-01\n", output)
+                self.assertNotIn("deleted 2026-09-02\n", output)
+                self.assertNotIn("deleted 2026-09-03\n", output)
+                self.assertIn("ERROR ai_digest.cli", log.replace(":", " "))
+                self.assertIn("deleting the report for 2026-09-02 failed", log)
+                self.assertIn(cause, log)
+                self.assertIn("1 of 3 reports were deleted before it "
+                              "(2026-09-01) and the remaining 1 were not "
+                              "attempted", log)
+                self.assertEqual(5, read_table.call_count)
+                rmtree.assert_called_once_with(
+                    os.path.join(os.path.dirname(target), "2026-09-01"))
+                self.assertEqual(without(before, "2026-09-01"),
+                                 snapshot(self.root))
 
     def failing_open(self, date, failure, active=lambda: True):
         """ Return an open() that fails for one date's report.json. """
