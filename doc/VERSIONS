@@ -9,6 +9,7 @@ v1.3.1 (Release Date: TBD)
   with --apply and leaving reports with mounts at or below them untouched.
 - Redact endpoint credentials echoed in run logs, including API error and
   debug response output.
+- Refuse to publish a report when its required stylesheet cannot be copied.
 
 v1.3 (2026-11-24)
 -----------------
