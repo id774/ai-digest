@@ -143,7 +143,8 @@
 #
 #  Version History:
 #  v2.7 2026-12-03
-#       Redact endpoint credentials echoed in run logs and API errors.
+#       Redact endpoint credentials echoed in run logs and API errors, and
+#       distinguish invalid stored collection lengths from demo reports.
 #  v2.6 2026-12-02
 #       Align run --date with its collection window, refusing future dates,
 #       an incompatible change, and add manual pruning of old reports.
@@ -789,16 +790,18 @@ def _summary_period(stats: Dict[str, Any], default_hours: int
     """
     Return the lookback window compose_image.compose() should announce.
 
-    None for a demo report, named by its statistics' 'model' field
-    rather than by whether a numeric lookback_hours happens to be
-    present: a demo report stored before this rule existed still
-    carries one, stale, and must read as a sample all the same. A live
-    report stored before LOOKBACK_HOURS was itself recorded falls back
-    on default_hours.
+    None names a demo report, identified by its model even when it
+    carries a stale lookback_hours. A live report without that field
+    falls back on default_hours. A recorded value that is not a positive
+    integer (excluding bool) names an unknown period, not a demo or a
+    period inferred from the current configuration.
     """
     if stats.get("model") == "demo":
         return None
-    return stats.get("lookback_hours", default_hours)
+    hours = stats.get("lookback_hours", default_hours)
+    if not isinstance(hours, int) or isinstance(hours, bool) or hours < 1:
+        return compose_image.UNKNOWN_LOOKBACK_HOURS
+    return hours
 
 
 def build_and_publish_report(config: Config, date: str, topics: List[Topic],
@@ -1021,8 +1024,8 @@ def command_render(args: argparse.Namespace, config: Config) -> int:
     describe a period it was never built from. The UTC start and end a
     run records are named too, only when they agree with the recorded
     length, and nothing is inferred for a report that lacks them.
-    Reports stored before the window was recorded fall back on the
-    configured length. A demo
+    Reports without lookback_hours fall back on the configured length.
+    A present but invalid length names an unknown period. A demo
     report is identified by its 'model' field, not by whether it
     happens to carry a numeric lookback_hours: one stored before that
     distinction existed still does, stale, and must still read as a

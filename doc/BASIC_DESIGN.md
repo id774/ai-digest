@@ -611,8 +611,10 @@ demo report records neither instant. A report stored before they existed is
 still read as it is, and nothing is added to it. `stored_collection_window()`
 returns the two instants only when both are UTC datetimes lying exactly
 `lookback_hours` apart, and returns nothing for a demo report or for anything
-else, so a missing, malformed or contradictory value falls back to showing the
-length alone, and no instant is ever inferred.
+else. A valid recorded length can still be shown alone, and no instant is
+ever inferred. The summary image distinguishes a missing length, for which
+the configured fallback is used, from a present but invalid length, for which
+the period is unknown. A demo is identified by its model.
 
 The following properties of this module carry weight:
 
@@ -755,8 +757,12 @@ exactly.
 A report that records its window names it in the header as its UTC start and
 end with the length, in place of the scope sentence, which leaves the legend
 the room it had, and the footer's 対象期間 gives the length alone. A report that
-records only the length keeps the "過去 N 時間" texts it always had. Both
-texts are chosen in one place, so the header and the footer cannot disagree.
+records a valid length but no valid UTC window keeps the "過去 N 時間" texts
+it always had. An older report without `lookback_hours` uses the configured
+length as before. A non-demo report with a present length that is not a
+positive integer (excluding bool) shows "収集期間: 不明" in the header and
+"不明" in the footer's 対象期間. Both texts are chosen in one place, so the
+header and the footer cannot disagree. The recorded statistics are not changed.
 
 A demo report has no collected window to announce — `stats.model == "demo"`
 is what names it one, not merely the absence of a numeric `lookback_hours`,

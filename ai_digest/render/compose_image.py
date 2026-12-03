@@ -35,6 +35,8 @@
 #  - Pillow
 #
 #  Version History:
+#  v1.6 2026-12-03
+#       Show an unknown period for invalid non-demo collection lengths.
 #  v1.5 2026-12-02
 #       Name the recorded UTC start and end of the collection window instead
 #       of the hours before now when a report records them.
@@ -97,6 +99,8 @@ HEADER_SUBTITLE_WINDOW = "収集期間: {0} 〜 {1}（{2} 時間）"
 PERIOD_TEXT = "過去 {0} 時間"
 PERIOD_TEXT_WINDOW = "{0} 時間"
 PERIOD_TEXT_DEMO = "デモサンプル"
+HEADER_SUBTITLE_UNKNOWN = "収集期間: 不明"
+PERIOD_TEXT_UNKNOWN = "不明"
 # Footer entries that carry no per-report value, unlike the データソース
 # and 対象期間 entries _draw_footer() computes fresh every time.
 FOOTER_STATIC_ITEMS = (
@@ -113,6 +117,9 @@ DISCLAIMER = (
 # is None, rather than this default, for a demo report, which has no
 # collection window of its own to announce.
 DEFAULT_LOOKBACK_HOURS = 24
+
+# A non-demo report whose recorded length cannot be used for display.
+UNKNOWN_LOOKBACK_HOURS = 0
 
 # Data source label shown when no topic carries a usable source, which
 # is not a state a live or demo report should ever actually reach, but
@@ -212,12 +219,16 @@ def _period_texts(lookback_hours: Optional[int],
     """
     Return the header subtitle and the footer period of one report.
 
-    A demo report, lookback_hours None, names the sample. A report that
-    records its window names the UTC start and end, and the length. One
-    that records only the length keeps the text it always had.
+    A demo report, lookback_hours None, names the sample. An invalid
+    non-None length names an unknown period. A report that records its
+    window names the UTC start and end, and the length. One that
+    records only a valid length keeps the text it always had.
     """
     if lookback_hours is None:
         return HEADER_SUBTITLE_DEMO, PERIOD_TEXT_DEMO
+    if (not isinstance(lookback_hours, int)
+            or isinstance(lookback_hours, bool) or lookback_hours < 1):
+        return HEADER_SUBTITLE_UNKNOWN, PERIOD_TEXT_UNKNOWN
     if window is None:
         return (HEADER_SUBTITLE.format(lookback_hours),
                 PERIOD_TEXT.format(lookback_hours))
@@ -449,6 +460,7 @@ def compose(date: str, topics: List[Topic], report_dir: str,
             the header and the footer. None for a demo report, which
             collected nothing and so has no real window to announce.
             The header and the footer name the sample instead.
+            UNKNOWN_LOOKBACK_HOURS names an unknown non-demo period.
         window: UTC start and end of the collection window, as
             stored_collection_window() returns them. When given, the
             header names them instead of the hours before now. None

@@ -44,12 +44,15 @@
 #    - Draw the UTC start and end of a recorded window in the header and
 #      its length in the footer, never the hours before now, keep the
 #      former texts without one, and fit both texts in the fixed layout.
+#    - Name an unknown period for invalid non-demo lengths in both texts.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Pillow
 #
 #  Version History:
+#  v1.4 2026-12-03
+#       Cover unknown period labels for invalid collection lengths.
 #  v1.3 2026-12-02
 #       Cover the UTC collection window drawn in the header and the footer.
 #  v1.2 2026-09-23
@@ -364,6 +367,21 @@ class CollectionWindowImageTest(unittest.TestCase):
 
         self.assertIn("過去 72 時間の AI 関連論文・ニュースを収集・整理", texts)
         self.assertIn("過去 72 時間", texts)
+
+    def test_invalid_lengths_name_an_unknown_period(self):
+        for hours in (0, -24, True, False, 24.0, 24.5, "24", [24],
+                      {"hours": 24}):
+            for window in (None, WINDOW):
+                with self.subTest(hours=hours, window=window):
+                    self.assertEqual(("収集期間: 不明", "不明"),
+                                     compose_image._period_texts(hours, window))
+        texts, size = self.drawn(lookback_hours=0)
+        self.assertEqual((compose_image.CANVAS_WIDTH,
+                          compose_image.CANVAS_HEIGHT), size)
+        self.assertIn("収集期間: 不明", texts)
+        self.assertIn("不明", texts)
+        self.assertFalse(any("過去" in text or "デモサンプル" in text
+                             for text in texts))
 
     def test_the_texts_fit_their_place_in_the_layout(self):
         font_path = _cjk_font()

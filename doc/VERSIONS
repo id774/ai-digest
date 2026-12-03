@@ -10,6 +10,7 @@ v1.3.1 (Release Date: TBD)
 - Redact endpoint credentials echoed in run logs, including API error and
   debug response output.
 - Refuse to publish a report when its required stylesheet cannot be copied.
+- Show an unknown period for a non-demo report with an invalid stored length.
 
 v1.3 (2026-11-24)
 -----------------
