@@ -5,8 +5,8 @@ v1.3.1 (Release Date: TBD)
 --------------------------
 - Use --date to select the collection period as well as the report date,
   an incompatible change that enables regeneration of past reports.
-- Add a prune command to remove old reports manually, keeping 90 days by
-  default and deleting only when --apply is given.
+- Add manual pruning of old reports, keeping 90 days by default, deleting only
+  with --apply and leaving reports with mounts at or below them untouched.
 
 v1.3 (2026-11-24)
 -----------------

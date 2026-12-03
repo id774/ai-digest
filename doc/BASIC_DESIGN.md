@@ -932,22 +932,31 @@ The responsibilities split along the existing boundary:
   archive and returns, oldest first, the dates whose age in calendar days,
   today less the date, is at least the days kept. The comparison works on
   whole days, so a value far beyond the date range keeps everything instead of
-  overflowing. A date is a candidate only when it is a real directory, not a
-  symbolic link or a mount point, named as `is_valid_date()` accepts, whose
-  `report.json` is a regular file and which `load_report()` accepts. Every check
-  uses `lstat()`, so no link is followed to decide, and staging and backup
-  directories, files, corrupt or mismatched reports and anything else are left
-  alone. `list_dates()` is not used for this, since it guarantees neither, and
-  it stays as it is.
-- `remove_report()` checks the date again, refusing with an error one that no
-  longer reads as a report, then removes the whole date directory with
-  `shutil.rmtree()`, which removes a link inside it as a link without
-  following it. This is the only place `prune` changes anything.
+  overflowing. A candidate must be a real date directory holding a regular
+  `report.json` that `load_report()` accepts. `lstat()` checks the date
+  directory, its parent and `report.json` without following their final path
+  components. The device and inode comparison with the parent is retained.
+  Before inspecting `report.json`, the mount check also reads
+  `/proc/self/mountinfo` in the current Linux mount namespace, decodes the
+  kernel's path escapes and compares filesystem paths at component boundaries.
+  A mount at the date directory or anywhere below it excludes that entire
+  directory, including same-filesystem bind mounts and mounted files. Mounts
+  at the archive itself or its ancestors do not exclude its reports. Staging
+  and backup directories, files, corrupt or mismatched reports and anything
+  else that is not a report are left alone. `list_dates()` is unchanged and
+  is not used for this selection.
+- `remove_report()` repeats the report and mount checks with freshly read
+  mount information before removing a date directory. A mount at or below
+  the date directory refuses removal before `shutil.rmtree()` is called.
+  Otherwise `shutil.rmtree()` removes the whole directory, removing symbolic
+  links as links without following them. This is the only place `prune`
+  changes anything.
 
 Every candidate is chosen before the first removal. An archive that is missing,
-is not a directory or cannot be listed, an entry that cannot be examined, and a
-failed or refused removal are logged at `ERROR` and end the command with exit
-`1`. Removal stops at the first failure, and the message names the date, the
+is not a directory or cannot be listed, an entry that cannot be examined,
+missing, unreadable or malformed mountinfo, and a failed or refused removal
+are logged at `ERROR` and end the command with exit `1`.
+Removal stops at the first failure, and the message names the date, the
 reason, the reports already removed and those not attempted, and says that the
 failed directory may be partly removed. Nothing is restored or retried. An empty
 archive, nothing to remove and a repeated run all exit `0`. Without `--apply`,
@@ -955,8 +964,10 @@ nothing is created, changed or removed.
 
 The archive format, the other subcommands and the viewer are unchanged. A
 removed date is simply absent, so the viewer answers it as it answers any date
-never stored. `prune` must not run while another command writes to the same
-archive. That is a condition of operation, not a lock it takes.
+never stored.
+`prune` must not run while another command writes to the same archive. The
+archive's mount layout must remain unchanged throughout the command. These are
+conditions of operation, not locks it takes.
 
 ## 15. The viewer
 

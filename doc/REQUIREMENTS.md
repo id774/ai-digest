@@ -693,8 +693,11 @@ chooses to run, not a retention period the application enforces.
   named with a real calendar date, holding a `report.json` that is a regular
   file and that the stored report reader accepts, in any format it accepts.
   Anything else — a corrupt or mismatched report, a staging or backup directory,
-  a file, a symbolic link, a directory whose `report.json` is a link, or a mount
-  point — is left alone, and no link is followed.
+  a file, a symbolic link or a directory whose `report.json` is a link — is left
+  alone. A mount point at or anywhere below a date directory excludes that
+  whole directory, including a same-filesystem bind mount or a mounted file.
+  Mounts at the archive or its ancestors do not exclude its reports. No link
+  is followed during deletion.
 - **Preview first.** Without an explicit request to remove, the command lists
   the archive, the days kept and the old reports, oldest first, with their
   number, and changes nothing. With it, every old report is chosen first, then
@@ -703,20 +706,24 @@ chooses to run, not a retention period the application enforces.
 - **Success.** Nothing to remove, a preview and a complete removal all succeed.
   Running it again after a removal succeeds with nothing to remove.
 - **Failure.** An archive that is missing, is not a directory or cannot be
-  read, an entry that cannot be examined, and a failed removal end the command
-  with exit status `1` and an error naming the cause. Removal stops at the first
-  failure, after saying which reports were already removed. A report that
-  changed after it was listed is not removed. A directory whose removal failed
-  may be partly removed, and nothing removed is restored. A value of days that
-  is not a positive whole number is refused by the command line with exit
-  status `2`.
+  read, an entry that cannot be examined, a mount state that cannot be
+  determined from Linux `/proc/self/mountinfo`, and a failed or refused removal
+  end the command with exit status `1` and an error naming the cause.
+  Removal stops at the first failure, after saying which reports were already
+  removed. A mount found during the recheck refuses the removal before deletion
+  starts. A report that changed after it was listed is not removed. A directory
+  whose removal failed may be partly removed, and nothing removed is restored.
+  A value of days that is not a positive whole number is refused by the command
+  line with exit status `2`.
 - **What stays as it is.** No endpoint, network, credential, font or batch
   setting is needed, and none can stop it. Every other command, the archive
   format and the viewer stay as they are, and the viewer treats a removed date
-  as it treats any date that was never stored. It must not run while another
-  command writes to the same archive, which is a condition of operation rather
-  than something the command enforces. A removed report cannot be rebuilt by
-  collecting its date again, so what must be kept is backed up first.
+  as it treats any date that was never stored.
+  It must not run while another command writes to the same archive, and the
+  archive's mount layout must remain unchanged throughout the command. These
+  are conditions of operation, not locks the command takes.
+  A removed report cannot be rebuilt by collecting its date again, so what must
+  be kept is backed up first.
 
 ## 25. Tests
 

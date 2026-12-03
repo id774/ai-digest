@@ -702,22 +702,30 @@ date it deleted and the total, and exits `0`, as it does when nothing is old.
 Only a real date directory directly under `DATA_DIR`, holding a `report.json`
 that is a regular file the viewer can read, counts as a report. A corrupt or
 mismatched report, a staging or backup directory, `.gitkeep`, a file, a symbolic
-link, a directory whose `report.json` is a link, a mount point and any other
-entry are left alone, and no link is followed, so nothing outside the archive is
-touched.
+link, a directory whose `report.json` is a link, and any date directory that is
+itself a mount point or contains a mount point are left alone. This includes
+bind mounts on the same filesystem and mounted files. An archive on a mounted
+volume remains usable: only mounts at or below a date directory exclude it.
+Prune reads Linux `/proc/self/mountinfo` to establish that boundary.
 
-An archive that does not exist, is not a directory or cannot be read, and a
-deletion that fails, are logged as errors and end the command with exit status
-`1`. Deletion stops at the first failure and says which reports were already
-deleted. A report that changed after it was listed is not deleted. The directory
-that failed may be partly deleted, and nothing deleted is restored.
+An archive that does not exist, is not a directory or cannot be read, an
+unknown mount state (including unreadable or malformed mountinfo), and a
+deletion that fails are logged as errors and end the command with exit status
+`1`. A mount found at or below a candidate during its recheck refuses that
+removal before deletion starts. Deletion stops at the first failure and says
+which reports were already deleted. A report that changed after it was listed
+is not deleted. The directory that failed may be partly deleted, and nothing
+deleted is restored.
 
 Deletion cannot be undone, and collecting a date again does not bring its report
-back, so back up what must be kept first. Do not run `prune` while `run`,
-`demo`, `render` or another `prune` writes to the same archive: nothing locks
-against it. The viewer keeps serving during a prune, and answers a deleted
-date as it answers any date never stored. `prune` calls no API, makes no
-network request and needs no setting other than `DATA_DIR`.
+back, so back up what must be kept first.
+Do not run `prune` while `run`, `demo`, `render` or another `prune` writes to the
+same archive: nothing locks against it. Keep the archive's mount layout
+unchanged throughout the command, from preview or candidate selection through
+removal. Prune does not lock the mount namespace.
+The viewer keeps serving during a prune, and answers a deleted date as it
+answers any date never stored. `prune` calls no API, makes no network request
+and needs no setting other than `DATA_DIR`.
 
 ### Overriding a setting for one run
 

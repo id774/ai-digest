@@ -91,6 +91,9 @@
 #      device or inode, a changed or a missing report, and raising for
 #      a missing or file archive and for a mount state that cannot be
 #      examined.
+#    - Refuse same-filesystem bind mounts, nested mounts and mounted files,
+#      preserve archive-level mounts and distinguish escaped path components,
+#      and raise when the Linux mount table cannot be read or parsed.
 #    - Keep reading an unreadable report.json as no report in
 #      load_report() and the viewer, while prunable_dates() raises,
 #      naming the date.
@@ -103,8 +106,8 @@
 #  - Standard library only
 #
 #  Version History:
-#  v1.6 2026-12-02
-#       Cover stored UTC collection windows and safe pruning of old reports.
+#  v1.6 2026-12-03
+#       Cover stored UTC collection windows and pruning with mount boundaries.
 #  v1.5 2026-11-11
 #       Keep the absolute-path rejection test artifact inside its own workspace.
 #  v1.4 2026-11-07
@@ -123,12 +126,15 @@
 #
 ########################################################################
 
+import errno
+import io
 import json
 import os
 import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from unittest import mock
 
 from ai_digest import Topic
@@ -946,6 +952,222 @@ class PruneStorageTest(unittest.TestCase):
             self.assertTrue(os.path.isdir(directory))
         self.assertEqual(["2026-01-01"], storage.prunable_dates(
             self.data, self.TODAY, 90))
+
+    @staticmethod
+    def mount_record(path):
+        """ Encode a target in a Linux mountinfo record. """
+        target = os.fsencode(path)
+        for character, escape in ((b"\\", rb"\134"), (b" ", rb"\040"),
+                                  (b"\t", rb"\011"), (b"\n", rb"\012")):
+            target = target.replace(character, escape)
+        return b"37 36 8:1 / " + target + b" rw shared:1 - ext4 /dev/data rw\n"
+
+    def mount_table(self, *paths):
+        """ Replace only the mountinfo file with the given records. """
+        table = b"36 25 8:1 / / rw - ext4 /dev/test rw\n"
+        return self.mountinfo_file(table + b"".join(self.mount_record(path)
+                                                   for path in paths))
+
+    @staticmethod
+    def mountinfo_file(data, read_error=False):
+        """ Patch the binary mount table open or read, leaving reports real. """
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if path != "/proc/self/mountinfo":
+                return real_open(path, *args, **kwargs)
+            if read_error:
+                handle = io.BytesIO()
+                handle.read = mock.Mock(side_effect=data)
+                return handle
+            if isinstance(data, OSError):
+                raise data
+            return io.BytesIO(data)
+
+        return mock.patch.object(storage, "open", create=True,
+                                 side_effect=fake_open)
+
+    def test_refuses_a_same_device_bind_mount(self):
+        day = "2026-01-01"
+        directory = Path(self.store(day)).resolve()
+        parent = os.lstat(directory.parent)
+        entry = os.lstat(directory)
+        self.assertEqual(parent.st_dev, entry.st_dev)
+        self.assertNotEqual(parent.st_ino, entry.st_ino)
+        report = directory / REPORT_FILENAME
+        before = report.read_bytes()
+        sentinel = Path(self.sentinel).read_bytes()
+
+        with self.mount_table(directory), \
+                mock.patch.object(storage.shutil, "rmtree") as rmtree:
+            self.assertEqual([], storage.prunable_dates(
+                self.data, self.TODAY, 90))
+            with self.assertRaisesRegex(RuntimeError, day):
+                storage.remove_report(self.data, day)
+            rmtree.assert_not_called()
+
+        self.assertEqual(before, report.read_bytes())
+        self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
+
+    def test_refuses_mounts_below_a_report(self):
+        day = "2026-01-01"
+        directory = Path(self.store(day)).resolve()
+        deep = directory / "nested" / "deep"
+        deep.mkdir(parents=True)
+        asset = deep.parent / "asset"
+        asset.write_bytes(b"asset")
+        marker = deep / "sentinel"
+        marker.write_bytes(b"keep inside")
+        report = directory / REPORT_FILENAME
+        files = (asset, marker, report, Path(self.sentinel))
+        before = [path.read_bytes() for path in files]
+
+        for target in (deep, asset, report):
+            with self.subTest(target=target), self.mount_table(target), \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                self.assertEqual([], storage.prunable_dates(
+                    self.data, self.TODAY, 90))
+                with self.assertRaisesRegex(RuntimeError, day):
+                    storage.remove_report(self.data, day)
+                rmtree.assert_not_called()
+                self.assertEqual(before, [path.read_bytes() for path in files])
+
+    def test_mount_paths_use_components_and_kernel_escapes(self):
+        day = "2026-01-01"
+        self.data = os.path.join(self.data, "archive space\tline\n\\雪\\040")
+        directory = Path(self.store(day)).resolve()
+        nested = directory / "nested"
+        nested.mkdir()
+        neighbor = directory.with_name(day + "-neighbor")
+        neighbor.mkdir()
+        sentinel = Path(self.sentinel).read_bytes()
+
+        with self.mount_table(nested, neighbor):
+            self.assertEqual([], storage.prunable_dates(
+                self.data, self.TODAY, 90))
+        with self.mount_table(neighbor):
+            self.assertEqual([day], storage.prunable_dates(
+                self.data, self.TODAY, 90))
+        with self.mount_table(directory.parent, directory.parent.parent):
+            self.assertEqual([day], storage.prunable_dates(
+                self.data, self.TODAY, 90))
+            storage.remove_report(self.data, day)
+
+        self.assertFalse(directory.exists())
+        self.assertTrue(neighbor.is_dir())
+        self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
+
+    def test_accepts_namespace_mount_roots(self):
+        day = "2026-01-01"
+        directory = Path(self.store(day)).resolve()
+        report = directory / REPORT_FILENAME
+        before = report.read_bytes()
+        sentinel = Path(self.sentinel).read_bytes()
+        table = b"36 25 8:1 / / rw - ext4 /dev/test rw\n"
+
+        for root in (b"mnt:[4026532364]", b"net:[4026532365]",
+                     b"user:[4026532366]"):
+            for target in (self.sentinel, report, "relative"):
+                record = self.mount_record(target)
+                record = record.replace(b"8:1 / ", b"0:4 " + root + b" ", 1)
+                record = record.replace(b"- ext4 /dev/data", b"- nsfs nsfs")
+                with self.subTest(root=root, target=target), \
+                        self.mountinfo_file(table + record), \
+                        mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                    if target == "relative":
+                        with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                            storage.prunable_dates(self.data, self.TODAY, 90)
+                        with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                            storage.remove_report(self.data, day)
+                    elif target == report:
+                        self.assertEqual([], storage.prunable_dates(
+                            self.data, self.TODAY, 90))
+                        with self.assertRaisesRegex(RuntimeError, day):
+                            storage.remove_report(self.data, day)
+                    else:
+                        self.assertEqual([day], storage.prunable_dates(
+                            self.data, self.TODAY, 90))
+                    rmtree.assert_not_called()
+                    self.assertEqual(before, report.read_bytes())
+                    self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
+
+    def test_accepts_empty_mount_source(self):
+        day = "2026-01-01"
+        directory = Path(self.store(day)).resolve()
+        report = directory / REPORT_FILENAME
+        before = report.read_bytes()
+        sentinel = Path(self.sentinel).read_bytes()
+        table = b"36 25 8:1 / / rw - ext4 /dev/test rw\n"
+
+        for target, expected in ((self.sentinel, [day]), (directory, []),
+                                 (report, [])):
+            record = self.mount_record(target).replace(b"- ext4 /dev/data rw",
+                                                       b"- tmpfs  rw")
+            with self.subTest(target=target), \
+                    self.mountinfo_file(table + record), \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                self.assertEqual(expected, storage.prunable_dates(
+                    self.data, self.TODAY, 90))
+                if not expected:
+                    with self.assertRaisesRegex(RuntimeError, day):
+                        storage.remove_report(self.data, day)
+                rmtree.assert_not_called()
+                self.assertEqual(before, report.read_bytes())
+                self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
+
+        record = self.mount_record(report).replace(b"- ext4 /dev/data rw",
+                                                   b"- tmpfs  rw")
+        failures = (
+            ("missing source", record.replace(b"- tmpfs  rw", b"- tmpfs rw")),
+            ("empty filesystem type", record.replace(b"- tmpfs  rw",
+                                                      b"-  source rw")),
+            ("empty superblock options", record.replace(b"- tmpfs  rw",
+                                                         b"- tmpfs source ")),
+            ("empty mount options", record.replace(b" rw shared:1 - ", b"  - ")),
+        )
+        for label, malformed in failures:
+            with self.subTest(failure=label), \
+                    self.mountinfo_file(table + malformed), \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                    storage.prunable_dates(self.data, self.TODAY, 90)
+                with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                    storage.remove_report(self.data, day)
+                rmtree.assert_not_called()
+                self.assertEqual(before, report.read_bytes())
+                self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
+
+    def test_mountinfo_errors_are_not_absent_reports(self):
+        day = "2026-01-01"
+        report = Path(self.store(day)) / REPORT_FILENAME
+        before = report.read_bytes()
+        sentinel = Path(self.sentinel).read_bytes()
+        record = b"36 25 8:1 / / rw - ext4 /dev/test rw\n"
+        failures = (
+            ("missing on open", FileNotFoundError(errno.ENOENT, "missing")),
+            ("denied on open", PermissionError(errno.EACCES, "denied")),
+            ("I/O on open", OSError(errno.EIO, "I/O error")),
+            ("empty", b""),
+            ("no final newline", record[:-1]),
+            ("no separator", record.replace(b" - ", b" ")),
+            ("missing field", record.replace(b" /dev/test", b"")),
+            ("relative target", record.replace(b" / / ", b" / relative ")),
+            ("unknown escape", record.replace(b" / / ", rb" / /\077 ")),
+        )
+        checks = [(label, self.mountinfo_file(data)) for label, data in failures]
+        checks.extend((label.replace("open", "read"),
+                       self.mountinfo_file(error, read_error=True))
+                      for label, error in failures[:3])
+        for label, mountinfo in checks:
+            with self.subTest(failure=label), mountinfo, \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                    storage.prunable_dates(self.data, self.TODAY, 90)
+                with self.assertRaisesRegex(OSError, day + ".*mountinfo"):
+                    storage.remove_report(self.data, day)
+                rmtree.assert_not_called()
+                self.assertEqual(before, report.read_bytes())
+                self.assertEqual(sentinel, Path(self.sentinel).read_bytes())
 
     def test_an_unknown_mount_state_raises(self):
         self.store("2026-01-01")

@@ -29,9 +29,10 @@
 #  Old reports are removed only on an explicit request, through
 #  prunable_dates() and remove_report(). Only a real date directory
 #  directly under DATA_DIR whose report.json is a regular file that
-#  load_report() accepts counts as a report. Symbolic links are never
-#  followed, a mount point is never removed, and anything else under
-#  DATA_DIR is left alone.
+#  load_report() accepts counts as a report. A mount at or below a
+#  date directory, including a bind mount, excludes that entire report.
+#  Linux mountinfo must be readable for the mount check. Symbolic links
+#  are never followed during deletion.
 #
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
@@ -43,9 +44,9 @@
 #  - See requirements.txt (config.py supplies the topic limit)
 #
 #  Version History:
-#  v1.8 2026-12-02
-#       Read and format valid stored UTC collection windows and safely remove
-#       old report directories when explicitly requested.
+#  v1.8 2026-12-03
+#       Read and format stored UTC collection windows and prune old reports
+#       on request, protecting mount boundaries including bind mounts.
 #  v1.7 2026-11-07
 #       Reject non-ASCII digit dates, reports above six topics and summary
 #       images outside their directory, all incompatible changes to what is read.
@@ -570,22 +571,77 @@ def list_dates(data_dir: str) -> List[str]:
     return sorted(dates, reverse=True)
 
 
+def _mount_points() -> List[bytes]:
+    """
+    Read mount points in the current Linux mount namespace.
+
+    Keep paths as filesystem bytes and undo the kernel's path escapes
+    exactly once. A missing, unreadable or malformed mount table is an
+    error, not evidence that a directory has no mounts.
+    """
+    try:
+        with open("/proc/self/mountinfo", "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        raise OSError("cannot read /proc/self/mountinfo: {0}".format(
+            error)) from error
+
+    if not data or not data.endswith(b"\n"):
+        raise OSError("invalid /proc/self/mountinfo: incomplete mount table")
+
+    escapes = {b"040": b" ", b"011": b"\t", b"012": b"\n",
+               b"134": b"\\"}
+    points = []
+    for number, line in enumerate(data[:-1].split(b"\n"), 1):
+        fields = line.split(b" ")
+        try:
+            separator = fields.index(b"-", 6)
+            # The kernel can emit an empty mount source.
+            if (separator + 4 != len(fields)
+                    or not all(fields[:separator + 2])
+                    or not fields[separator + 3]
+                    or not fields[0].isdigit()
+                    or not fields[1].isdigit()
+                    or not re.fullmatch(rb"[0-9]+:[0-9]+", fields[2])
+                    or not fields[4].startswith(b"/")):
+                raise ValueError("invalid mount record")
+            for field in (fields[3], fields[4]):
+                if (b"\x00" in field or b"\t" in field
+                        or re.search(rb"\\(?!040|011|012|134)", field)):
+                    raise ValueError("invalid mount path")
+            point = re.sub(rb"\\(040|011|012|134)",
+                           lambda match: escapes[match.group(1)], fields[4])
+        except ValueError as error:
+            raise OSError("invalid /proc/self/mountinfo at line {0}: {1}"
+                          .format(number, error)) from error
+        points.append(point)
+    return points
+
+
+def _has_mount_at_or_below(path: str) -> bool:
+    """ Return True when path or any of its descendants is mounted. """
+    directory = os.fsencode(path)
+    prefix = directory + b"/"
+    return any(point == directory or point.startswith(prefix)
+               for point in _mount_points())
+
+
 def _is_identified_report(root: str, name: str) -> bool:
     """
     Return True when root/name is a report prune may remove.
 
-    root/name must be a real directory, not a symbolic link and not a
-    mount point, holding report.json as a regular file rather than a
-    link, and it must read as load_report() reads it. lstat() is used
-    throughout, so no link is followed to decide. A name that has
-    disappeared in the meantime is not a report, and neither is a
-    corrupt one. Any failure to examine it, its parent or its
-    report.json, or to read the latter, is raised instead, naming the
-    date, since the archive can then not be judged safely.
+    root/name must be a real directory holding a regular report.json
+    that reads as load_report() reads it. A mount at or below that
+    directory excludes the entire report before its contents are read.
+    lstat() checks the directory, its parent and report.json; mountinfo
+    also catches bind mounts and nested mounts. A name that has
+    disappeared or a corrupt report is not a candidate. A failure to
+    examine the report or determine its mount state is raised with the
+    date, since the archive cannot then be judged safely.
 
     Raises:
-        OSError: root/name, root or report.json could not be examined,
-            or report.json could not be read.
+        OSError: The report, its parent or report.json could not be
+            examined or read, or mountinfo could not be read or parsed.
     """
     path = os.path.join(root, name)
     try:
@@ -597,6 +653,8 @@ def _is_identified_report(root: str, name: str) -> bool:
         # reads a failure to examine either as "not a mount point".
         parent = os.lstat(root)
         if entry.st_dev != parent.st_dev or entry.st_ino == parent.st_ino:
+            return False
+        if _has_mount_at_or_below(path):
             return False
         report = os.lstat(os.path.join(path, REPORT_FILENAME))
         if not stat.S_ISREG(report.st_mode):
@@ -619,8 +677,9 @@ def prunable_dates(data_dir: str, today: date,
     the keep_days most recent calendar days, today included, and any
     later date are kept, whatever the gaps between stored dates. Only
     what _is_identified_report() accepts is returned: staging and
-    backup directories, links, files and anything that does not read
-    as a report are never candidates. Nothing is changed.
+    backup directories, links, files, reports with mounts at or below
+    their date directory, and anything that does not read as a report
+    are never candidates. Nothing is changed.
 
     Args:
         data_dir: The archive. Its real directory is what is examined.
@@ -629,8 +688,8 @@ def prunable_dates(data_dir: str, today: date,
             date range simply keeps every report.
 
     Raises:
-        OSError: The archive is missing, is not a directory, or it or
-            one of its entries could not be examined.
+        OSError: The archive or an entry could not be examined, or the
+            mount state of a possible report could not be determined.
     """
     root = os.path.realpath(data_dir)
     with os.scandir(root) as entries:
@@ -649,15 +708,18 @@ def remove_report(data_dir: str, date: str) -> None:
     """
     Remove the whole directory of one stored report.
 
-    The date is examined again just before removal, and a directory
-    that no longer reads as a report is refused rather than removed.
-    shutil.rmtree() removes a link inside the directory as a link,
-    without following it. A failure partway through can leave the
-    directory partly removed. Nothing is restored or retried.
+    The date and mount state are examined again just before removal.
+    A report with a mount at or below it is refused as a whole, as is
+    one that no longer reads as a report. shutil.rmtree() removes a
+    link inside the directory as a link, without following it. The
+    archive's mount layout must stay unchanged during the command.
+    A failure partway through can leave the directory partly removed.
+    Nothing is restored or retried.
 
     Raises:
         RuntimeError: The date no longer names a removable report.
-        OSError: The directory could not be examined or removed.
+        OSError: The directory or its mount state could not be
+            examined, or the directory could not be removed.
     """
     root = os.path.realpath(data_dir)
     if not is_valid_date(date) or not _is_identified_report(root, date):
