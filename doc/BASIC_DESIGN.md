@@ -941,16 +941,21 @@ The responsibilities split along the existing boundary:
   kernel's path escapes and compares filesystem paths at component boundaries.
   A mount at the date directory or anywhere below it excludes that entire
   directory, including same-filesystem bind mounts and mounted files. Mounts
-  at the archive itself or its ancestors do not exclude its reports. Staging
-  and backup directories, files, corrupt or mismatched reports and anything
-  else that is not a report are left alone. `list_dates()` is unchanged and
-  is not used for this selection.
+  at the archive itself or its ancestors do not exclude its reports. After
+  `lstat()` confirms that `report.json` is a regular file, the shared report
+  reader `_read_report()` uses `stat()` and `open()` to check and read it.
+  Staging and backup directories, files, corrupt or mismatched reports and
+  anything else that is not a report are left alone. `list_dates()` is
+  unchanged and is not used for this selection.
 - `remove_report()` repeats the report and mount checks with freshly read
   mount information before removing a date directory. A mount at or below
-  the date directory refuses removal before `shutil.rmtree()` is called.
-  Otherwise `shutil.rmtree()` removes the whole directory, removing symbolic
-  links as links without following them. This is the only place `prune`
-  changes anything.
+  the date directory or a failed eligibility recheck refuses removal before
+  `shutil.rmtree()` is called. The candidate list contains dates, not report
+  identities or snapshots of their contents. A replacement that still meets
+  the eligibility checks is not distinguished from the original report.
+  When the checks pass, `shutil.rmtree()` removes the whole directory,
+  removing symbolic links as links without following them. This is the only
+  place `prune` changes anything.
 
 Every candidate is chosen before the first removal. An archive that is missing,
 is not a directory or cannot be listed, an entry that cannot be examined,

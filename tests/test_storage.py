@@ -88,9 +88,9 @@
 #    - Select prunable reports by calendar age, oldest first, skipping
 #      what is not a real, readable report, and remove one whole without
 #      following links, refusing a link, a mount point told apart by
-#      device or inode, a changed or a missing report, and raising for
-#      a missing or file archive and for a mount state that cannot be
-#      examined.
+#      device or inode, a report that is no longer eligible or is missing,
+#      and raising for a missing or file archive and for a mount state
+#      that cannot be examined.
 #    - Refuse same-filesystem bind mounts, nested mounts and mounted files,
 #      preserve archive-level mounts and distinguish escaped path components,
 #      and raise when the Linux mount table cannot be read or parsed.

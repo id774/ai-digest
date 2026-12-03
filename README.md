@@ -713,8 +713,10 @@ unknown mount state (including unreadable or malformed mountinfo), and a
 deletion that fails are logged as errors and end the command with exit status
 `1`. A mount found at or below a candidate during its recheck refuses that
 removal before deletion starts. Deletion stops at the first failure and says
-which reports were already deleted. A report that changed after it was listed
-is not deleted. The directory that failed may be partly deleted, and nothing
+which reports were already deleted. A candidate that no longer qualifies as a
+removable report at its recheck is refused. The recheck tests eligibility, not
+whether the report is the same generation or has the same contents as when it
+was listed. The directory that failed may be partly deleted, and nothing
 deleted is restored.
 
 Deletion cannot be undone, and collecting a date again does not bring its report
