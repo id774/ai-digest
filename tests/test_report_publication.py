@@ -54,6 +54,8 @@
 #      untouched. On a publication failure it rolls the stored report
 #      back. On success it keeps the authoritative report.json and topic
 #      assets while replacing the derived artifacts.
+#    - All publication paths require style.css; missing, non-regular or
+#      inaccessible stylesheets fail without changing stored reports.
 #    - 'run' with no --date files the report under the host's local
 #      calendar date, not UTC's, when the two disagree.
 #    - 'run' with a past --date, through both real collectors over a
@@ -73,6 +75,8 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.3 2026-12-03
+#       Cover stylesheet failures and successful copying in all writers.
 #  v1.2 2026-12-02
 #       Cover collecting a past date again end to end, and take the local
 #       date from the clock 'run' reads once.
@@ -85,10 +89,12 @@
 ########################################################################
 
 import contextlib
+import errno
 import importlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -920,6 +926,166 @@ class RenderPublicationTest(unittest.TestCase):
                 os.path.join(directory, "index.html")))
             with open(os.path.join(directory, "topic-1.png"), "rb") as handle:
                 self.assertEqual(tiny_png_bytes(), handle.read())
+
+
+class StylesheetPublicationTest(unittest.TestCase):
+    """ The standalone stylesheet is required by all publication paths. """
+
+    CASES = (("run", False), ("run", True), ("demo", False),
+             ("demo", True), ("render", True))
+    CSS = b"body { color: #123456; }\n"
+    OLD_CSS = b"body { color: #654321; }\n"
+    NEIGHBOUR = "2026-08-01"
+
+    def invoke(self, command, data_dir):
+        config = make_config(data_dir, max_topics=2)
+        with mock.patch.object(cli, "_now", return_value=E2E_NOW):
+            if command == "run":
+                return run_with_stub_collection(
+                    ["run", "--date", DATE, "--no-images"], config)
+            if command == "demo":
+                return cli.command_demo(
+                    cli.parse_args(["demo", "--date", DATE]), config)
+            return cli.command_render(cli.parse_args(["render", DATE]),
+                                      config)
+
+    def seed(self, directory):
+        self.assertEqual(0, self.invoke("demo", directory))
+        report = report_dir(directory, DATE)
+        with open(os.path.join(report, "style.css"), "wb") as handle:
+            handle.write(self.OLD_CSS)
+        with open(os.path.join(report, "old-only.txt"), "wb") as handle:
+            handle.write(b"previous generation only")
+        return report
+
+    def prepare(self, directory, existing, seed):
+        data_dir = os.path.join(directory, "archive")
+        os.mkdir(data_dir)
+        save_report(data_dir, self.NEIGHBOUR, [make_topic("neighbour")], {})
+        with open(os.path.join(data_dir, "sentinel.txt"), "wb") as handle:
+            handle.write(b"outside the report")
+        if existing:
+            shutil.copytree(seed, report_dir(data_dir, DATE))
+        static_dir = os.path.join(directory, "static")
+        os.mkdir(static_dir)
+        return data_dir, static_dir
+
+    def test_stylesheet_failure_prevents_publication(self):
+        failures = ("missing", "directory", "fifo", "stat", "copy")
+        with tempfile.TemporaryDirectory() as seed_dir:
+            seed = self.seed(seed_dir)
+            for command, existing in self.CASES:
+                for failure in failures:
+                    with self.subTest(command=command, existing=existing,
+                                      failure=failure), \
+                            tempfile.TemporaryDirectory() as directory:
+                        data_dir, static_dir = self.prepare(
+                            directory, existing, seed)
+                        stylesheet = os.path.join(static_dir, "style.css")
+                        if failure == "directory":
+                            os.mkdir(stylesheet)
+                        elif failure == "fifo":
+                            os.mkfifo(stylesheet)
+                        elif failure in ("stat", "copy"):
+                            with open(stylesheet, "wb") as handle:
+                                handle.write(self.CSS)
+
+                        real_stat = os.stat
+                        real_copyfile = shutil.copyfile
+
+                        def check_stat(path, *args, **kwargs):
+                            if failure == "stat" and path == stylesheet:
+                                raise OSError(errno.EIO,
+                                              "fixture stylesheet stat failure",
+                                              stylesheet)
+                            return real_stat(path, *args, **kwargs)
+
+                        def check_copy(src, dst, *args, **kwargs):
+                            if failure == "copy" and src == stylesheet:
+                                raise PermissionError(
+                                    errno.EACCES,
+                                    "fixture stylesheet copy failure", stylesheet)
+                            return real_copyfile(src, dst, *args, **kwargs)
+
+                        before = snapshot(data_dir)
+                        names = sorted(os.listdir(data_dir))
+                        with mock.patch.object(cli.build, "STATIC_DIR",
+                                               static_dir), \
+                                mock.patch.object(cli.build.os, "stat",
+                                                  side_effect=check_stat), \
+                                mock.patch.object(cli.build.shutil, "copyfile",
+                                                  side_effect=check_copy), \
+                                self.assertLogs("ai_digest", "INFO") as logs:
+                            status = self.invoke(command, data_dir)
+
+                        self.assertEqual(1, status)
+                        log = "\n".join(logs.output)
+                        prefix = ("re-rendering the report for" if command ==
+                                  "render" else "building the report for")
+                        errors = [line for line in logs.output
+                                  if line.startswith("ERROR:ai_digest.cli:")]
+                        self.assertTrue(any(prefix in line and DATE in line
+                                            and stylesheet in line
+                                            for line in errors), log)
+                        if failure == "stat":
+                            self.assertIn("fixture stylesheet stat failure", log)
+                        elif failure == "copy":
+                            self.assertIn("fixture stylesheet copy failure", log)
+                        elif failure in ("directory", "fifo"):
+                            self.assertIn("stylesheet is not a regular file", log)
+                        self.assertNotIn("rendered report HTML at", log)
+                        self.assertEqual(before, snapshot(data_dir))
+                        self.assertEqual(names, sorted(os.listdir(data_dir)))
+                        self.assertEqual(existing, os.path.isdir(
+                            report_dir(data_dir, DATE)))
+                        self.assertEqual([DATE, self.NEIGHBOUR] if existing
+                                         else [self.NEIGHBOUR],
+                                         list_dates(data_dir))
+
+    def test_stylesheet_success_publishes_a_complete_report(self):
+        with tempfile.TemporaryDirectory() as seed_dir:
+            seed = self.seed(seed_dir)
+            for command, existing in self.CASES:
+                with self.subTest(command=command, existing=existing), \
+                        tempfile.TemporaryDirectory() as directory:
+                    data_dir, static_dir = self.prepare(directory, existing,
+                                                        seed)
+                    with open(os.path.join(static_dir, "style.css"),
+                              "wb") as handle:
+                        handle.write(self.CSS)
+                    before = snapshot(data_dir)
+                    names = set(os.listdir(data_dir)) | {DATE}
+                    with mock.patch.object(cli.build, "STATIC_DIR", static_dir):
+                        status = self.invoke(command, data_dir)
+
+                    self.assertEqual(0, status)
+                    self.assertEqual(names, set(os.listdir(data_dir)))
+                    self.assertEqual([DATE, self.NEIGHBOUR], list_dates(data_dir))
+                    report = report_dir(data_dir, DATE)
+                    with open(os.path.join(report, "style.css"), "rb") as handle:
+                        self.assertEqual(self.CSS, handle.read())
+                    with open(os.path.join(report, "index.html"),
+                              encoding="utf-8") as handle:
+                        self.assertIn('href="style.css"', handle.read())
+                    with Image.open(os.path.join(report, "summary.png")) as image:
+                        image.verify()
+                    loaded = load_report(data_dir, DATE)
+                    self.assertTrue(loaded["topics"])
+                    for topic in loaded["topics"]:
+                        self.assertTrue(topic.image)
+                        self.assertTrue(os.path.isfile(
+                            os.path.join(report, topic.image)))
+                    after = snapshot(data_dir)
+                    prefix = DATE + os.sep
+                    self.assertEqual(
+                        {k: v for k, v in before.items() if not k.startswith(prefix)},
+                        {k: v for k, v in after.items() if not k.startswith(prefix)})
+                    self.assertNotIn(os.path.join(DATE, "old-only.txt"), after)
+                    if command == "render":
+                        for name in ("report.json", *(
+                                topic.image for topic in loaded["topics"])):
+                            key = os.path.join(DATE, name)
+                            self.assertEqual(before[key], after[key])
 
 
 if __name__ == "__main__":

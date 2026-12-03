@@ -26,6 +26,8 @@
 #  - Jinja2 (installed together with Flask)
 #
 #  Version History:
+#  v1.4 2026-12-03
+#       Require the stylesheet before publishing standalone report HTML.
 #  v1.3 2026-12-02
 #       Show the recorded UTC start and end of the collection window, which
 #       the viewer shares through collection_period().
@@ -39,9 +41,11 @@
 #
 ########################################################################
 
+import errno
 import logging
 import os
 import shutil
+import stat
 from dataclasses import replace
 from typing import Any, Dict, List, Optional
 
@@ -136,20 +140,27 @@ def render_report(date: str, topics: List[Topic], stats: Dict[str, Any],
 def write_report_html(report_dir: str, date: str, topics: List[Topic],
                       stats: Dict[str, Any]) -> str:
     """
-    Write index.html and its stylesheet into a report directory.
+    Write index.html and its required stylesheet into a report directory.
 
     Returns:
         The path of the written HTML file.
+
+    Raises:
+        OSError: An artifact could not be written or the required stylesheet
+            is unavailable or is not a regular file.
     """
+    stylesheet = os.path.join(STATIC_DIR, "style.css")
+    if not stat.S_ISREG(os.stat(stylesheet).st_mode):
+        raise OSError(errno.EINVAL, "stylesheet is not a regular file",
+                      stylesheet)
+
     html = render_report(date, with_local_images(report_dir, topics), stats,
                          standalone=True)
     output_path = os.path.join(report_dir, "index.html")
     with open(output_path, "w", encoding="utf-8") as handle:
         handle.write(html)
 
-    stylesheet = os.path.join(STATIC_DIR, "style.css")
-    if os.path.isfile(stylesheet):
-        shutil.copyfile(stylesheet, os.path.join(report_dir, "style.css"))
+    shutil.copyfile(stylesheet, os.path.join(report_dir, "style.css"))
 
     logger.info("rendered report HTML at %s", output_path)
     return output_path
