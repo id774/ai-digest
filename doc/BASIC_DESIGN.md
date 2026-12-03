@@ -1186,6 +1186,9 @@ The line recording what an endpoint answered — its stop reason and content typ
 — is at info level, because it is the line an operator reads when a run fails.
 The response body is at debug level only, because it runs to thousands of tokens
 and would swamp a mail. No credential appears at any level.
+For `run`, the log handlers redact the resolved endpoint credentials before
+emission, including values echoed in API responses, SDK logs and exceptions.
+The request and response data used by the pipeline are left unchanged.
 An overridden SUMMARIZER_BASE_URL is logged by setting name only, with its
 value redacted. Invalid endpoint errors do not quote the URL.
 

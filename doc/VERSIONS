@@ -7,6 +7,8 @@ v1.3.1 (Release Date: TBD)
   an incompatible change that enables regeneration of past reports.
 - Add manual pruning of old reports, keeping 90 days by default, deleting only
   with --apply and leaving reports with mounts at or below them untouched.
+- Redact endpoint credentials echoed in run logs, including API error and
+  debug response output.
 
 v1.3 (2026-11-24)
 -----------------
