@@ -142,6 +142,8 @@
 #    'run' command, unless SUMMARIZER_BACKEND=plain is used
 #
 #  Version History:
+#  v2.7 2026-12-03
+#       Redact endpoint credentials echoed in run logs and API errors.
 #  v2.6 2026-12-02
 #       Align run --date with its collection window, refusing future dates,
 #       an incompatible change, and add manual pruning of old reports.
@@ -193,12 +195,15 @@
 ########################################################################
 
 import argparse
+import json
 import logging
 import os
+import re
 import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from ai_digest import CollectionResult, Topic, __version__, demo
 from ai_digest.analyzer import openai_compat, plain, summarizer
@@ -260,6 +265,106 @@ def configure_logging(verbose: bool) -> None:
     )
     # The HTTP stack is chatty at debug level and adds nothing here.
     logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+class _CredentialLogFilter(logging.Filter):
+    """ Redact the resolved endpoint credentials from emitted log records. """
+
+    def __init__(self, *credentials: Optional[str]) -> None:
+        super().__init__()
+        variants = set()
+        for credential in credentials:
+            if not credential or not credential.strip():
+                continue
+            for value in (credential, credential.strip()):
+                if not value:
+                    continue
+                for text in (value, "Bearer " + value):
+                    variants.add(text)
+                    variants.add(repr(text)[1:-1])
+                    variants.add(repr(text.encode(
+                        "utf-8", errors="surrogatepass"))[2:-1])
+                    for ascii_only in (True, False):
+                        encoded = json.dumps(
+                            text, ensure_ascii=ascii_only)[1:-1]
+                        variants.add(encoded)
+                        variants.add(json.dumps(
+                            encoded, ensure_ascii=ascii_only)[1:-1])
+        # A log can use repr() on an already serialized response. Account for
+        # either quote delimiter, as surrounding text can change repr's choice.
+        for text in tuple(variants):
+            displayed = repr(text)
+            quote = displayed[0]
+            other = '"' if quote == "'" else "'"
+            escaped = displayed[1:-1]
+            variants.add(escaped)
+            variants.add(escaped.replace("\\" + quote, quote)
+                         .replace(other, "\\" + other))
+        # Match longer forms first, treating credential characters literally.
+        ordered = sorted(variants, key=lambda value: (-len(value), value))
+        self._pattern = (re.compile("|".join(map(re.escape, ordered)))
+                         if ordered else None)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """ Keep the record, with sensitive values removed before emission. """
+        if self._pattern is None:
+            return True
+        try:
+            message = record.getMessage()
+            exception = record.exc_text
+            if record.exc_info and not exception:
+                exception = logging.Formatter().formatException(record.exc_info)
+            stack = record.stack_info
+        except Exception:
+            # Logging's own formatting error output can expose the original args.
+            message = "log record could not be formatted"
+            exception = stack = None
+        record.msg = self._pattern.sub("<redacted>", message)
+        record.args = ()
+        record.exc_text = (self._pattern.sub("<redacted>", exception)
+                           if exception else exception)
+        record.exc_info = None
+        record.stack_info = (self._pattern.sub("<redacted>", stack)
+                             if stack else stack)
+        return True
+
+
+@contextmanager
+def _redact_run_logs(*credentials: Optional[str]) -> Iterator[None]:
+    """ Protect run log handlers, including handlers added by SDKs. """
+    log_filter = _CredentialLogFilter(*credentials)
+    handlers = []
+    previous_factory = logging.getLogRecordFactory()
+
+    def protect(handler: logging.Handler) -> None:
+        if handler not in handlers:
+            handler.addFilter(log_filter)
+            handlers.append(handler)
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous_factory(*args, **kwargs)
+        logger = logging.getLogger(record.name)
+        while logger is not None:
+            for handler in logger.handlers:
+                protect(handler)
+            if not logger.propagate:
+                break
+            logger = logger.parent
+        if logging.lastResort is not None:
+            protect(logging.lastResort)
+        return record
+
+    try:
+        for handler in logging.getLogger().handlers:
+            protect(handler)
+        if logging.lastResort is not None:
+            protect(logging.lastResort)
+        logging.setLogRecordFactory(factory)
+        yield
+    finally:
+        logging.setLogRecordFactory(previous_factory)
+        for handler in handlers:
+            handler.removeFilter(log_filter)
 
 
 def positive_int(value: str) -> int:
@@ -1179,6 +1284,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         # to read past to find the name and its replacement.
         logger.error("%s", error)
         return 1
+    if args.command == "run":
+        with _redact_run_logs(config.summarizer_api_key,
+                              config.summarizer_auth_token):
+            return args.handler(args, apply_overrides(config, args))
     return args.handler(args, apply_overrides(config, args))
 
 

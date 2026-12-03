@@ -871,7 +871,9 @@ swamp the log file.
 
 No credential appears at any level. A missing key is reported as missing, never
 quoted, and neither the key nor the token is included in a message that names a
-setting.
+setting. The run's log output redacts the resolved endpoint credentials, even
+when an API response or an SDK error echoes them. The response body remains
+available at `DEBUG`, with the credentials redacted.
 
 ## Tests
 
