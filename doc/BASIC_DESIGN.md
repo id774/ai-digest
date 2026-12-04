@@ -789,6 +789,7 @@ Subcommands:
 | `render` | rebuild the HTML and the image from a stored report |
 | `list` | print the stored dates |
 | `prune` | list the reports older than the days kept, and delete them with `--apply` |
+| `clean` | list directories with invalid date names, and delete them with `--apply` |
 
 `--version` and `--help` print and exit. Every setting except the two
 credentials and the viewer's port also has an option named after its variable,
@@ -976,9 +977,48 @@ nothing is created, changed or removed.
 The archive format, the other subcommands and the viewer are unchanged. A
 removed date is simply absent, so the viewer answers it as it answers any date
 never stored.
-`prune` must not run while another command writes to the same archive. The
-archive's mount layout must remain unchanged throughout the command. These are
-conditions of operation, not locks it takes.
+`prune` must not run while `clean` or another command writes to the same
+archive. The archive's mount layout must remain unchanged throughout the
+command. These are conditions of operation, not locks it takes.
+
+### Cleaning invalid date directories
+
+`clean` is a separate subcommand accepting `--apply`, `--data-dir` and
+`--verbose`, and uses `load_clean_config()`. It does not accept `--keep-days`
+or consult the clock. `command_clean()` obtains all candidates from
+`prunable_invalid_dates()` before removing any, prints the archive's real
+path, count and names in sorted order, and returns without writing unless
+`--apply` is given.
+
+The clean loader and command line override preserve parent segments in the
+archive path. Storage checks the original path through the filesystem and
+uses its real path. An unresolvable path is refused. The filesystem root is
+refused by pathname or by matching its device and inode, including bind
+mounts of the root, both before selection and before each removal.
+
+`prunable_invalid_dates()` scans its immediate children. A candidate is a
+real directory whose name fails `is_valid_date()`, does not start with the
+staging or backup prefix, and is neither a mount point nor the ancestor of
+one. It uses `lstat()` on the candidate and archive, compares device and
+inode, and uses the existing Linux mountinfo check. It does not read
+`report.json`. Valid calendar dates, files, links and reserved directories
+remain outside the candidate set. Mounts on the archive or its ancestors
+are allowed.
+
+`remove_invalid_date_directory()` refuses any argument that is not a single
+basename, checks the same eligibility conditions again with fresh mount
+information, and removes the complete directory using `shutil.rmtree()`.
+Links inside it are removed as links. Eligibility is rechecked, not the
+identity or contents of the directory. The CLI escapes non-printable names
+in output without changing the names used for filesystem operations.
+
+Success, inspection errors, removal errors and partial removals follow the
+same exit status and stop-on-first-failure conventions as `prune`. The
+archive must be dedicated to ai-digest, since an unrelated non-date directory
+inside it can qualify. The filesystem root cannot be cleaned. The archive
+and mount layout must remain unchanged, and no command may write to the same
+archive concurrently. No locking, retry, restoration or automatic execution
+is introduced. The viewer remains read-only and continues serving.
 
 ## 15. The viewer
 
@@ -1034,6 +1074,7 @@ resolves exactly that scope and nothing past it.
 |---|---|---|
 | `load_viewer_config()` | `app.py` | `DATA_DIR`, `PORT` |
 | `load_list_config()` | `cli.py list`, `cli.py prune` | `DATA_DIR` |
+| `load_clean_config()` | `cli.py clean` | `DATA_DIR` |
 | `load_render_config()` | `cli.py render` | `DATA_DIR`, `AI_DIGEST_FONT_PATH`, `LOOKBACK_HOURS` |
 | `load_demo_config()` | `cli.py demo` | `DATA_DIR`, `AI_DIGEST_FONT_PATH`, `MAX_TOPICS` |
 | `load_run_config()` | `cli.py run` | every batch and endpoint setting except `PORT` |
@@ -1180,7 +1221,7 @@ fails.
 | Exit code | Meaning |
 |---|---|
 | `0` | the command completed. `--help` and `--version` end here too |
-| `1` | the command failed: nothing collected, no topic, a missing credential, a setting no backend can serve, or an archive `prune` could not read or a report it could not delete |
+| `1` | the command failed: nothing collected, no topic, a missing credential, a setting no backend can serve, or an archive `prune` or `clean` could not read or a directory it could not remove |
 | `2` | the command line was rejected by the parser. Nothing collected, no request spent |
 
 Exit 2 is the parser's, which is what makes a typo in an option cost nothing.
@@ -1277,7 +1318,8 @@ options and the fallback chain, the output budget, the request timeout,
 scraping, the card's line breaking, the summary image legend, the report date
 and window a run selects, their boundaries under fixed clocks and time zones,
 the window a rebuild announces, the sample, and the reports `prune` selects
-and removes, against a temporary archive whose every byte, and a sentinel
+and removes and the invalid date directories `clean` selects and removes,
+against a temporary archive whose every byte, and a sentinel
 beside it, is compared before and after. A passing suite says nothing about
 the
 sources or the endpoint being reachable.
@@ -1303,5 +1345,5 @@ sources or the endpoint being reachable.
 | §20 records | the statistics block of `report.json` |
 | §22 configuration | the precedence chain, the execution scope table and the two budgets in §16 |
 | §23 security | the four measures in §19, and the viewer's configuration scope in §16 |
-| §24 operation | the deployment shape and the backup unit in §20, and `prune` in §14 |
+| §24 operation | the deployment shape and the backup unit in §20, and `prune` and `clean` in §14 |
 | §25 tests | §21, offline by construction |

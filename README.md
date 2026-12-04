@@ -32,8 +32,8 @@ the daily collection and generation, writes everything under
 that serves what the batch already produced, so a failed or slow run never takes
 the site down and the web process needs no API key. The two also resolve their
 configuration independently: the viewer reads only `DATA_DIR` and `PORT`,
-`cli.py list` and `cli.py prune` read only `DATA_DIR`, and a malformed or
-missing batch setting can never stop any of them. See
+`cli.py list`, `cli.py prune` and `cli.py clean` read only `DATA_DIR`, and a
+malformed or missing batch setting can never stop any of them. See
 [Configuration](#configuration).
 
 Every topic carries an illustration. The application first tries to obtain a
@@ -177,8 +177,8 @@ command-line overrides on `cli.py` except `SUMMARIZER_API_KEY` and
 [Overriding a setting for one run](#overriding-a-setting-for-one-run).
 
 Each execution path resolves only the settings it actually uses: `cli.py run`
-reads the full table below except `PORT`. `cli.py list` and `cli.py prune` read
-only `DATA_DIR`.
+reads the full table below except `PORT`. `cli.py list`, `cli.py prune` and
+`cli.py clean` read only `DATA_DIR`.
 `cli.py render` adds `AI_DIGEST_FONT_PATH` and `LOOKBACK_HOURS`, the latter only
 as the fallback for a stored report predating that statistic. `cli.py demo` adds
 `AI_DIGEST_FONT_PATH` and `MAX_TOPICS`, but not `LOOKBACK_HOURS`, since demo
@@ -601,6 +601,7 @@ python cli.py run --verbose           # debug level logging
 python cli.py render 2026-07-25       # rebuild HTML and PNG from stored JSON
 python cli.py list                    # print the stored report dates
 python cli.py prune                   # list reports older than 90 days
+python cli.py clean                   # list directories with invalid date names
 ```
 
 `render` never calls the API, so it is the cheap way to try a layout change on
@@ -726,13 +727,59 @@ deleted is restored.
 
 Deletion cannot be undone, and collecting a date again does not bring its report
 back, so back up what must be kept first.
-Do not run `prune` while `run`, `demo`, `render` or another `prune` writes to the
-same archive: nothing locks against it. Keep the archive's mount layout
-unchanged throughout the command, from preview or candidate selection through
-removal. Prune does not lock the mount namespace.
+Do not run `prune` while `run`, `demo`, `render`, `clean` or another `prune`
+writes to the same archive: nothing locks against it. Keep the archive's mount
+layout unchanged throughout the command, from preview or candidate selection
+through removal. Prune does not lock the mount namespace.
 The viewer keeps serving during a prune, and answers a deleted date as it
 answers any date never stored. `prune` calls no API, makes no network request
 and needs no setting other than `DATA_DIR`.
+
+### Cleaning invalid date directories
+
+Use `clean` to remove directories whose names are not real calendar dates in
+ASCII `YYYY-MM-DD` form. This is independent of the age-based `prune` command:
+
+```sh
+python cli.py clean
+python cli.py clean --apply
+python cli.py clean --data-dir /path/to/reports
+```
+
+Without `--apply`, the command prints the archive's real path, the candidate
+count and the names in sorted order, and changes nothing. With `--apply`, it
+selects all candidates before removing any, checks each again just before
+removal, removes the entire directory, and prints each removal and the total.
+Only real directories directly under `DATA_DIR` are candidates. Every valid
+date name is kept, including past and future dates, even if its report is
+missing or corrupt. The presence or contents of `report.json` do not affect
+selection. The command keeps files, symbolic links and directories beginning
+with `.ai-digest-staging-` or `.ai-digest-backup-`. A mount at or anywhere below
+a candidate excludes it, including bind mounts and mounted files. Links
+inside a removed directory are removed as links, without following them.
+Mount checks use Linux `/proc/self/mountinfo`, as for `prune`.
+
+Use this command only on an archive dedicated to ai-digest. Other non-date
+directories, including a manually created `backup` or `work` directory, are
+eligible for removal.
+The filesystem root is refused, including a bind mount of it. The archive path
+is resolved through the filesystem before cleanup, preserving parent segments
+after symbolic links. An unresolved path is refused.
+Names containing control characters are escaped in the printed output. Review
+the preview and back up what must be kept before requesting removal.
+
+An empty selection, a preview and a complete removal exit `0`. An unreadable
+archive, an unknown mount state, an entry inspection error or a failed or
+refused removal exits `1`. Removal stops at the first failure, reports what
+was removed and what was not attempted, and does not restore or retry anything.
+A failed removal may leave a partly removed directory. `--keep-days` is not
+an option of `clean` and is refused with exit `2`.
+
+`clean` reads only `DATA_DIR`, calls no API and makes no network request. Do
+not run it alongside `run`, `demo`, `render`, `prune` or another `clean` that
+writes to the same archive, and keep the archive and mount layout unchanged
+throughout the command. The viewer can continue serving. The command is
+manual and is never run by the pipeline or on a schedule.
 
 ### Overriding a setting for one run
 
@@ -814,7 +861,7 @@ depends on a run having succeeded.
 | Code | Meaning |
 |---|---|
 | `0` | The command completed. `--help` and `--version` also end here |
-| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a setting holds a value no backend can serve, or `prune` could not read the archive or delete a report |
+| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a setting holds a value no backend can serve, or `prune` or `clean` could not read the archive or remove a directory |
 | `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was spent |
 
 `deploy/ai-digest.cron` redirects both stdout and stderr into
@@ -925,9 +972,9 @@ python -m unittest discover -s tests -p "test_c*.py"             # modules match
 | `test_collectors.py` | arXiv and RSS collection, look back window and the window a caller fixes, the arXiv submission date search of a past date, partial source failures |
 | `test_dedup.py` | title normalization and duplicate removal |
 | `test_transport.py` | the shared HTTPS-only request target and its redirect boundary |
-| `test_storage.py` | report persistence, corrupt report handling, date validation, path traversal refusal, the reports prune may select and remove |
+| `test_storage.py` | report persistence, corrupt report handling, date validation, path traversal refusal, the reports prune may select and remove, and invalid date directory selection and removal |
 | `test_report_publication.py` | staged publication and failure-atomic report replacement across run, demo and render, and a past date collected again end to end |
-| `test_prune_command.py` | `prune`: its options, the calendar boundary, the preview, deletion, what is never deleted, links and mount points, archive and deletion failures, the setting scope, and an offline run with demo, list and the viewer |
+| `test_prune_command.py` | Tests cover prune options, the calendar boundary, preview and deletion, protected entries, links and mount points, archive and deletion failures, the setting scope, and an offline run with demo, list and the viewer. They also cover clean's independent options, selection, safety checks, preview and removal. |
 | `test_urls.py` | accepted URL schemes and neutralization of unsafe stored links |
 | `test_plain.py` | API free mechanical summarizer |
 | `test_anthropic_compat.py` | Claude tool use call and its response parsing |

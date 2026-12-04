@@ -28,6 +28,9 @@
 #  it. It lists what is older than the days kept and changes nothing
 #  unless --apply is given. It is never run by the pipeline itself.
 #
+#  The 'clean' command lists directories with invalid date names and
+#  removes them only with --apply, independently of report age.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -49,6 +52,7 @@
 #      python cli.py list [--data-dir DIR] [--verbose]
 #      python cli.py prune [--keep-days N] [--apply] [--data-dir DIR]
 #                          [--verbose]
+#      python cli.py clean [--apply] [--data-dir DIR] [--verbose]
 #      python cli.py -h | --help
 #      python cli.py -v | --version
 #
@@ -69,11 +73,15 @@
 #      counted on the host's local calendar with today included, and
 #      delete their date directories only when --apply is given. It
 #      needs no API, no network and no setting other than DATA_DIR.
+#  - clean
+#      List non-date directories in the dedicated archive, excluding
+#      reserved names, links and mounts. Remove candidates only with --apply.
 #  - --keep-days N
 #      Calendar days of reports 'prune' keeps, today included. A
 #      positive whole number, 90 by default.
 #  - --apply
-#      Make 'prune' delete what it lists. Without it, nothing changes.
+#      Make 'prune' or 'clean' delete what it lists. Without it, nothing
+#      changes.
 #  - --date YYYY-MM-DD
 #      Date the report is filed under. Defaults to today in the host's
 #      local time zone for 'run', and to the date recorded in the
@@ -129,8 +137,8 @@
 #       SUMMARIZER_THINKING_MODE or SUMMARIZER_TOOL_CHOICE_MODE holds
 #       an unknown value, because the effective NEWS_FEED_URLS holds a
 #       non-HTTPS item, because a setting this project no longer
-#       reads is still exported, or because 'prune' could not read the
-#       archive or delete a report.
+#       reads is still exported, or because 'prune' or 'clean' could not
+#       read the archive or remove a directory.
 #  - 2: The command line was rejected, for example because an option
 #       expecting a positive number received something else, or because
 #       'run --date' names a date after today on the host's calendar.
@@ -142,6 +150,8 @@
 #    'run' command, unless SUMMARIZER_BACKEND=plain is used
 #
 #  Version History:
+#  v2.8 2026-12-04
+#       Add a separate manual command to clean invalid date directories.
 #  v2.7 2026-12-03
 #       Redact endpoint credentials echoed in run logs and API errors, and
 #       distinguish invalid stored collection lengths from demo reports.
@@ -214,16 +224,19 @@ from ai_digest.images import fallback, resolver
 from ai_digest.render import build, compose_image
 from ai_digest.storage import (ReportPublicationError, copy_existing_report,
                                is_valid_date, list_dates, load_report,
-                               prunable_dates, publication_workspace,
-                               remove_report, report_dir,
-                               stored_collection_window, write_report_json)
+                               prunable_dates, prunable_invalid_dates,
+                               publication_workspace,
+                               remove_invalid_date_directory, remove_report,
+                               report_dir, stored_collection_window,
+                               write_report_json)
 from config import (BASE_DIR, DEFAULT_USER_AGENT, LOOKBACK_HOURS_RANGE,
                     MAX_REPORT_TOPICS, SUMMARIZER_BACKENDS,
                     SUMMARIZER_TEXT_JSON_FALLBACK_MODES,
                     SUMMARIZER_THINKING_MODES, SUMMARIZER_TOOL_CHOICE_MODES,
-                    Config, is_usable_font_path, load_demo_config,
-                    load_list_config, load_render_config, load_run_config,
-                    max_lookback_hours, split_csv, validated_news_feed_urls)
+                    Config, is_usable_font_path, load_clean_config,
+                    load_demo_config, load_list_config, load_render_config,
+                    load_run_config, max_lookback_hours, split_csv,
+                    validated_news_feed_urls)
 
 logger = logging.getLogger("ai_digest.cli")
 
@@ -547,7 +560,12 @@ def apply_overrides(config: Config, args: argparse.Namespace) -> Config:
         return config
 
     if "data_dir" in overrides:
-        overrides["data_dir"] = os.path.abspath(overrides["data_dir"])
+        if getattr(args, "command", None) == "clean":
+            if not os.path.isabs(overrides["data_dir"]):
+                overrides["data_dir"] = os.path.join(
+                    os.getcwd(), overrides["data_dir"])
+        else:
+            overrides["data_dir"] = os.path.abspath(overrides["data_dir"])
     # font_path_option() already validated and returned the exact path
     # the parser accepted. It is used as is, never re-resolved.
 
@@ -555,6 +573,8 @@ def apply_overrides(config: Config, args: argparse.Namespace) -> Config:
         "{0}={1}".format(
             name,
             "<redacted>" if name == "summarizer_base_url"
+            else _display_name(overrides[name])
+            if getattr(args, "command", None) == "clean" and name == "data_dir"
             else overrides[name])
         for name in sorted(overrides)))
     return replace(config, **overrides)
@@ -1117,6 +1137,75 @@ def command_prune(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def _display_name(name: str) -> str:
+    """
+    Return a name or path as it is printed, on one line.
+
+    A printable name without a backslash is shown as it is. Any other
+    is shown as ascii() spells it, so that a newline, a control
+    character or a surrogate cannot forge an output line.
+    """
+    if name.isprintable() and "\\" not in name:
+        return name
+    return ascii(name)
+
+
+def _display_error(error: Exception) -> str:
+    """ Return an error as it is logged, escaped unless printable. """
+    text = str(error)
+    if text.isprintable():
+        return text
+    return ascii(text)
+
+
+def command_clean(args: argparse.Namespace, config: Config) -> int:
+    """
+    List the directories with invalid date names, and delete them on
+    --apply.
+
+    Every candidate is chosen before the first deletion, and each is
+    checked again just before it is deleted. Deletion stops at the
+    first failure, which is reported with what was already deleted:
+    nothing deleted is restored, and the one that failed may be partly
+    deleted. The names deleted are the ones listed, unescaped.
+    """
+    try:
+        names = prunable_invalid_dates(config.data_dir)
+    except (OSError, RuntimeError) as error:
+        logger.error("cannot read the archive %s: %s",
+                     _display_name(config.data_dir), _display_error(error))
+        return 1
+
+    print("archive: {0}".format(
+        _display_name(os.path.realpath(config.data_dir))))
+    print("invalid date directories: {0}".format(len(names)))
+    for name in names:
+        print("  {0}".format(_display_name(name)))
+    if not args.apply:
+        print("dry run: nothing was deleted; add --apply to delete "
+              "the {0} directories listed".format(len(names)))
+        return 0
+
+    deleted = []
+    for name in names:
+        try:
+            remove_invalid_date_directory(config.data_dir, name)
+        except (OSError, RuntimeError) as error:
+            logger.error(
+                "deleting the directory %s failed, and it may be partly "
+                "deleted: %s; %d of %d directories were deleted before it "
+                "(%s) and the remaining %d were not attempted",
+                _display_name(name), _display_error(error), len(deleted),
+                len(names),
+                ", ".join(_display_name(item) for item in deleted) or "none",
+                len(names) - len(deleted) - 1)
+            return 1
+        deleted.append(name)
+        print("deleted {0}".format(_display_name(name)))
+    print("deleted {0} of {1} directories".format(len(deleted), len(names)))
+    return 0
+
+
 def add_common_options(parser: argparse.ArgumentParser) -> None:
     """ Add the options every subcommand accepts. """
     parser.add_argument("--data-dir",
@@ -1261,6 +1350,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                                    "it nothing is changed")
     add_common_options(prune_parser)
     prune_parser.set_defaults(handler=command_prune, loader=load_list_config)
+
+    clean_parser = subparsers.add_parser(
+        "clean", help="list directories with invalid date names, and "
+                      "delete them with --apply")
+    clean_parser.add_argument("--apply", action="store_true",
+                              help="delete the listed directories; without "
+                                   "it nothing is changed")
+    add_common_options(clean_parser)
+    clean_parser.set_defaults(handler=command_clean, loader=load_clean_config)
 
     args = parser.parse_args(argv)
     if args.command == "run":

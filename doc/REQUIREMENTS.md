@@ -681,6 +681,8 @@ archive grows, taking disk space and lengthening the report index, so the batch
 offers a manual way to remove reports by age. It is an operation an operator
 chooses to run, not a retention period the application enforces.
 
+The following rules apply to age-based removal.
+
 - **Input.** The number of calendar days to keep, ninety by default, a positive
   whole number, and the archive, chosen as every other command chooses it. No
   new setting, environment variable or confirmation prompt is added.
@@ -726,6 +728,24 @@ chooses to run, not a retention period the application enforces.
   are conditions of operation, not locks the command takes.
   A removed report cannot be rebuilt by collecting its date again, so what must
   be kept is backed up first.
+
+**Directories with invalid date names can also be removed on an explicit
+request.** This is separate from age-based removal. Only real directories
+immediately under the archive whose names are not valid ASCII YYYY-MM-DD
+calendar dates qualify, regardless of their contents. Valid date names,
+including future dates, files, symbolic links, internal staging and backup
+directories, and any directory with a mount at or below it are kept. The
+filesystem root is refused, including its bind mounts. The archive path is
+resolved according to the filesystem, and an unresolved path is refused.
+The archive must be dedicated to ai-digest because clean can remove other
+non-date directories. The preview lists the candidates in name order without
+changing anything. Explicit removal checks each candidate again,
+stops at the first failure and reports the removed and
+unattempted directories. The same success and failure conventions as for
+age-based removal apply. No link is followed during removal. This operation
+needs only the archive setting, runs offline and is never scheduled. It must
+not run alongside any writer of the same archive, and the archive and mount
+layout must remain unchanged during the operation.
 
 ## 25. Tests
 
@@ -788,3 +808,8 @@ like is not a property of where its material came from.**
     whole and nothing else, exits `0` when there is nothing to remove, and
     exits `1`, naming what it already removed, when the archive cannot be read
     or a removal fails.
+19. Asked to clean invalid date directories, the batch lists only qualifying
+    directories in name order and changes nothing unless explicitly asked to
+    remove them. Removal leaves every valid date, reserved directory, file,
+    symbolic link and mounted subtree protected, and exits `1` on an unsafe
+    archive, an inspection failure or a failed or refused removal.

@@ -18,6 +18,9 @@
 #  are replaced by mocks that must never be called, and no setting is
 #  read from a real .env.
 #
+#  The suite also covers the independent clean command and its preview,
+#  removal, safety checks and failure behavior.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -63,12 +66,20 @@
 #      invalid batch settings and credentials.
 #    - Fix the host's local date once, at the start of the command.
 #    - Run demo, list, prune and the viewer offline on one archive.
+#    - Clean only eligible invalid date directories, preview without
+#      changes, and stop at the first failed or refused removal.
+#    - Protect valid dates, reserved names, links, mounted subtrees and the
+#      filesystem root. Escape special names and keep clean offline.
+#    - Refuse unresolved archive paths and bind-mounted roots, and
+#      preserve filesystem path resolution for clean.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.2 2026-12-04
+#       Cover clean selection, preview, removal and safety boundaries.
 #  v1.1 2026-12-03
 #       Cover bind mounts, nested mounts and unreadable mount information.
 #  v1.0 2026-12-02
@@ -83,6 +94,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -217,9 +229,10 @@ class PruneTestCase(unittest.TestCase):
             handle.write(b"must never change")
 
     def prune(self, argv, now=NOW, zone=JAPAN, environment=None,
-              dotenv=None, data_dir=True):
+              dotenv=None, data_dir=True, command="prune"):
         """
-        Run cli.main(['prune', ...]) offline.
+        Run cli.main([command, ...]) offline, 'prune' unless told
+        otherwise.
 
         Returns:
             The exit code, standard output, standard error and the log.
@@ -250,7 +263,7 @@ class PruneTestCase(unittest.TestCase):
                 time.tzset()
                 cli.logger.info("start")
                 try:
-                    code = cli.main(["prune"] + argv)
+                    code = cli.main([command] + argv)
                 except SystemExit as stop:
                     code = stop.code
         finally:
@@ -294,7 +307,7 @@ class OptionContractTest(PruneTestCase):
             self.assertEqual(0, stop.exception.code)
             self.assertEqual("1.3", output.getvalue().strip())
 
-    def test_the_options_belong_to_prune_alone(self):
+    def test_keep_days_and_apply_option_scope(self):
         for argv in (["run", "--apply"], ["run", "--keep-days", "9"],
                      ["demo", "--apply"], ["demo", "--keep-days", "9"],
                      ["render", "2026-08-01", "--apply"],
@@ -1202,6 +1215,611 @@ class OfflineSmokeTest(PruneTestCase):
         self.assertIn("2026-11-30", index)
         self.assertNotIn("2026-08-01", index)
         self.assertEqual(data_before, snapshot(repository_data))
+
+
+class CleanCommandTest(PruneTestCase):
+    """ clean: directories with invalid date names, apart from prune. """
+
+    BATCH = SettingScopeTest.BATCH
+
+    def clean(self, argv, **kwargs):
+        """ Run cli.main(['clean', ...]) offline, as prune() runs prune. """
+        return self.prune(argv, command="clean", **kwargs)
+
+    def directories(self, *names, root=None):
+        """ Create real directories, each holding a file. """
+        for name in names:
+            path = os.path.join(root or self.archive, name)
+            os.makedirs(path)
+            with open(os.path.join(path, "file.txt"), "wb") as handle:
+                handle.write(b"content")
+
+    def sentinel(self):
+        with open(os.path.join(self.outside, "sentinel.txt"), "rb") as handle:
+            return handle.read()
+
+    def expected_output(self, names, apply):
+        lines = ["archive: {0}".format(os.path.realpath(self.archive)),
+                 "invalid date directories: {0}".format(len(names))]
+        lines += ["  {0}".format(name) for name in names]
+        if apply:
+            lines += ["deleted {0}".format(name) for name in names]
+            lines.append("deleted {0} of {0} directories".format(len(names)))
+        else:
+            lines.append("dry run: nothing was deleted; add --apply to "
+                         "delete the {0} directories listed".format(
+                             len(names)))
+        return "\n".join(lines) + "\n"
+
+    def assert_usage_error(self, argv):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), \
+                self.assertRaises(SystemExit) as stop:
+            cli.parse_args(argv)
+        self.assertEqual(2, stop.exception.code)
+        self.assertIn("usage:", errors.getvalue())
+
+    def test_clean_options(self):
+        args = cli.parse_args(["clean"])
+        self.assertFalse(args.apply)
+        self.assertFalse(args.verbose)
+        self.assertIsNone(args.data_dir)
+        self.assertIs(cli.command_clean, args.handler)
+        self.assertIs(cli.load_clean_config, args.loader)
+        self.assertFalse(hasattr(args, "keep_days"))
+        self.assertTrue(cli.parse_args(["clean", "--apply"]).apply)
+        self.assertTrue(cli.parse_args(["clean", "--verbose"]).verbose)
+
+        for argv, present, absent in (
+                (["clean", "--help"],
+                 ("--apply", "--data-dir", "--verbose"), ("--keep-days",)),
+                (["--help"], ("clean", "prune"), ())):
+            with self.subTest(argv=argv):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), \
+                        self.assertRaises(SystemExit) as stop:
+                    cli.parse_args(argv)
+                self.assertEqual(0, stop.exception.code)
+                for text in present:
+                    self.assertIn(text, output.getvalue())
+                for text in absent:
+                    self.assertNotIn(text, output.getvalue())
+
+        for argv in (["clean", "--keep-days", "90"],
+                     ["clean", "--invalid-dates"], ["clean", "extra"],
+                     ["prune", "--invalid-dates"], ["prune-invalid-dates"]):
+            with self.subTest(argv=argv):
+                self.assert_usage_error(argv)
+
+        for flag in ("-v", "--version"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), \
+                    self.assertRaises(SystemExit) as stop:
+                cli.parse_args([flag])
+            self.assertEqual(0, stop.exception.code)
+            self.assertEqual("1.3", output.getvalue().strip())
+
+    def test_valid_dates_and_reserved_names_are_kept(self):
+        self.make("0001-01-01", "2024-02-29", "2026-09-01", "2026-12-04",
+                  "2027-01-01", "9999-12-31")
+        os.makedirs(os.path.join(self.archive, "2026-10-01"))
+        self.directories("2026-10-02")
+        with open(os.path.join(self.archive, "2026-10-02", "report.json"),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{")
+        self.directories(".ai-digest-staging-x", ".ai-digest-backup-x",
+                         "2026-02-31", "unknown")
+        before = snapshot(self.root)
+
+        code, output, _errors, _log = self.clean(["--apply"])
+
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(["2026-02-31", "unknown"],
+                                              True), output)
+        self.assertEqual(without(before, "2026-02-31", "unknown"),
+                         snapshot(self.root))
+
+    def test_clean_preview_and_apply(self):
+        os.makedirs(os.path.join(self.archive, "2026-02-31"))
+        os.makedirs(os.path.join(self.archive, "2026-13-01"))
+        with open(os.path.join(self.archive, "2026-13-01", "report.json"),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.directories("unknown")
+        self.make("2026-12-01")
+        names = ["2026-02-31", "2026-13-01", "unknown"]
+        before = snapshot(self.root)
+
+        code, output, _errors, _log = self.clean([])
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(names, False), output)
+        self.assertEqual(before, snapshot(self.root))
+
+        code, output, _errors, _log = self.clean(["--apply"])
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(names, True), output)
+        self.assertEqual(without(before, *names), snapshot(self.root))
+        self.assertEqual(b"must never change", self.sentinel())
+
+    def test_clean_keeps_files_and_links(self):
+        archive = self.archive
+        with open(os.path.join(archive, "notes"), "wb") as handle:
+            handle.write(b"file")
+        with open(os.path.join(archive, ".gitkeep"), "wb") as handle:
+            handle.write(b"")
+        os.mkfifo(os.path.join(archive, "fifo"))
+        self.directories("outside-dir", root=self.outside)
+        os.symlink(os.path.join(self.outside, "outside-dir"),
+                   os.path.join(archive, "dir-link"))
+        os.symlink(os.path.join(self.outside, "sentinel.txt"),
+                   os.path.join(archive, "file-link"))
+        os.symlink(os.path.join(self.root, "missing"),
+                   os.path.join(archive, "dangling"))
+        self.directories("unknown")
+        os.symlink(self.outside, os.path.join(archive, "unknown", "out"))
+        os.symlink(os.path.join(self.outside, "sentinel.txt"),
+                   os.path.join(archive, "unknown", "sentinel-link"))
+        outside_before = snapshot(self.outside)
+        links = {name: os.readlink(os.path.join(archive, name))
+                 for name in ("dir-link", "file-link", "dangling")}
+
+        code, output, _errors, _log = self.clean(["--apply"])
+
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(["unknown"], True), output)
+        self.assertEqual([".gitkeep", "dangling", "dir-link", "fifo",
+                          "file-link", "notes"], sorted(os.listdir(archive)))
+        for name, target in links.items():
+            self.assertEqual(target, os.readlink(os.path.join(archive, name)))
+        self.assertTrue(stat.S_ISFIFO(
+            os.lstat(os.path.join(archive, "fifo")).st_mode))
+        with open(os.path.join(archive, "notes"), "rb") as handle:
+            self.assertEqual(b"file", handle.read())
+        self.assertEqual(outside_before, snapshot(self.outside))
+
+    def test_clean_mount_boundaries(self):
+        archive = os.path.realpath(self.archive)
+        self.directories("bind", "child", "file-mount", "share",
+                         "share-safe", "plain", "device", "inode")
+        os.makedirs(os.path.join(archive, "child", "nested"))
+        data = mount_table(archive, os.path.join(archive, "bind"),
+                           os.path.join(archive, "child", "nested"),
+                           os.path.join(archive, "file-mount", "file.txt"),
+                           os.path.join(archive, "share"))
+        before = snapshot(self.root)
+
+        with mountinfo_open(lambda: data), \
+                mount_points(archive, {"device": "device",
+                                       "inode": "inode"}):
+            code, output, _errors, _log = self.clean([])
+            self.assertEqual(0, code)
+            self.assertEqual(["plain", "share-safe"], self.listed(output))
+            self.assertEqual(before, snapshot(self.root))
+
+            code, output, _errors, _log = self.clean(["--apply"])
+
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(["plain", "share-safe"], True),
+                         output)
+        self.assertEqual(without(before, "plain", "share-safe"),
+                         snapshot(self.root))
+        self.assertEqual(b"must never change", self.sentinel())
+
+    def test_clean_mountinfo_failure(self):
+        self.directories("unknown", "work")
+        before = snapshot(self.root)
+        for failure, cause in (
+                (PermissionError(errno.EACCES, "Permission denied"),
+                 "Permission denied"),
+                (FileNotFoundError(errno.ENOENT, "No such file"),
+                 "No such file"),
+                (b"malformed record\n", "invalid /proc/self/mountinfo")):
+            def read_table(failure=failure):
+                if isinstance(failure, OSError):
+                    raise failure
+                return failure
+            for argv in ([], ["--apply"]):
+                with self.subTest(cause=cause, argv=argv), \
+                        mountinfo_open(read_table), \
+                        mock.patch.object(storage.shutil,
+                                          "rmtree") as rmtree:
+                    code, output, _errors, log = self.clean(argv)
+
+                    self.assertEqual(1, code)
+                    self.assertEqual("", output)
+                    self.assertIn("ERROR:ai_digest.cli:cannot read the "
+                                  "archive", log)
+                    self.assertIn("unknown", log)
+                    self.assertIn(cause, log)
+                    self.assertNotIn("Traceback", log)
+                    rmtree.assert_not_called()
+                    self.assertEqual(before, snapshot(self.root))
+
+    def test_clean_archive_and_inspection_failure(self):
+        missing = os.path.join(self.root, "missing")
+        afile = os.path.join(self.root, "afile")
+        with open(afile, "wb") as handle:
+            handle.write(b"x")
+        self.directories("a-first", "z-late")
+        archive = os.path.realpath(self.archive)
+        before = snapshot(self.root)
+        real_lstat = os.lstat
+
+        def lstat_failing(target, error):
+            def fake_lstat(path, *args, **kwargs):
+                if os.fspath(path) == target:
+                    raise error
+                return real_lstat(path, *args, **kwargs)
+            return mock.patch.object(storage.os, "lstat",
+                                     side_effect=fake_lstat)
+
+        denied = PermissionError(errno.EACCES, "Permission denied")
+        broken = OSError(errno.EIO, "Input/output error")
+        cases = [
+            ("missing", ["--data-dir", missing], contextlib.nullcontext(),
+             "No such file"),
+            ("file", ["--data-dir", afile], contextlib.nullcontext(),
+             "Not a directory")]
+        for error in (denied, broken):
+            cases += [
+                ("scandir", [], mock.patch.object(storage.os, "scandir",
+                                                  side_effect=error),
+                 error.strerror),
+                ("candidate", [], lstat_failing(
+                    os.path.join(archive, "a-first"), error),
+                 error.strerror),
+                ("root", [], lstat_failing(archive, error), error.strerror),
+                ("late", [], lstat_failing(
+                    os.path.join(archive, "z-late"), error),
+                 error.strerror)]
+        for label, extra, failure, cause in cases:
+            for argv in ([], ["--apply"]):
+                with self.subTest(case=label, cause=cause, argv=argv), \
+                        failure, \
+                        mock.patch.object(storage.shutil,
+                                          "rmtree") as rmtree:
+                    code, output, _errors, log = self.clean(
+                        argv + (extra or ["--data-dir", self.archive]),
+                        data_dir=False)
+
+                    self.assertEqual(1, code)
+                    self.assertEqual("", output)
+                    self.assertIn("ERROR:ai_digest.cli:cannot read the "
+                                  "archive", log)
+                    self.assertIn(cause, log)
+                    if label in ("candidate", "root"):
+                        self.assertIn("a-first", log)
+                    if label == "late":
+                        self.assertIn("z-late", log)
+                    self.assertNotIn("Traceback", log)
+                    rmtree.assert_not_called()
+                self.assertEqual(before, snapshot(self.root))
+        self.assertFalse(os.path.lexists(missing))
+
+    def test_clean_stops_on_removal_failure(self):
+        archive = os.path.realpath(self.archive)
+        real_rmtree = shutil.rmtree
+
+        def failing_rmtree(path, *args, **kwargs):
+            if os.path.basename(path) == "b":
+                raise OSError(errno.EIO, "Input/output error")
+            return real_rmtree(path, *args, **kwargs)
+
+        data = mount_table()
+        mounted_b = mount_table(os.path.join(archive, "b"))
+        for label, cause, patches in (
+                ("rmtree", "Input/output error",
+                 lambda: (mountinfo_open(lambda: data),
+                          mock.patch.object(storage.shutil, "rmtree",
+                                            side_effect=failing_rmtree))),
+                ("recheck", "no longer names an invalid date directory",
+                 lambda: (mountinfo_open(mock.Mock(side_effect=(
+                              data, data, data, data, mounted_b))),
+                          mock.patch.object(storage.shutil, "rmtree",
+                                            wraps=real_rmtree)))):
+            with self.subTest(case=label):
+                self.directories("a", "b", "c")
+                before = snapshot(self.root)
+                table, removal = patches()
+                with table, removal as rmtree:
+                    code, output, _errors, log = self.clean(["--apply"])
+
+                self.assertEqual(1, code)
+                self.assertEqual(
+                    "archive: {0}\ninvalid date directories: 3\n  a\n  b\n"
+                    "  c\ndeleted a\n".format(archive), output)
+                self.assertIn(
+                    "ERROR:ai_digest.cli:deleting the directory b failed, "
+                    "and it may be partly deleted: ", log)
+                self.assertIn(cause, log)
+                self.assertIn("; 1 of 3 directories were deleted before it "
+                              "(a) and the remaining 1 were not attempted",
+                              log)
+                attempted = [os.path.basename(call.args[0])
+                             for call in rmtree.call_args_list]
+                self.assertEqual(["a", "b"] if label == "rmtree" else ["a"],
+                                 attempted)
+                self.assertEqual(without(before, "a"), snapshot(self.root))
+                real_rmtree(os.path.join(archive, "b"))
+                real_rmtree(os.path.join(archive, "c"))
+
+    def test_clean_refuses_root(self):
+        alias = os.path.join(self.root, "alias")
+        os.symlink("/", alias)
+        for data_dir in ("/", alias):
+            for argv in ([], ["--apply"]):
+                with self.subTest(data_dir=data_dir, argv=argv), \
+                        mock.patch.object(storage.os,
+                                          "scandir") as scandir, \
+                        mock.patch.object(storage.shutil,
+                                          "rmtree") as rmtree:
+                    code, output, _errors, log = self.clean(
+                        argv + ["--data-dir", data_dir], data_dir=False)
+
+                    self.assertEqual(1, code)
+                    self.assertEqual("", output)
+                    self.assertIn("ERROR:ai_digest.cli:cannot read the "
+                                  "archive", log)
+                    self.assertIn("filesystem root", log)
+                    scandir.assert_not_called()
+                    rmtree.assert_not_called()
+
+    def test_clean_resolves_parent_after_symlink(self):
+        for source in ("absolute option", "relative option",
+                       "environment", "dotenv"):
+            with self.subTest(source=source), \
+                    tempfile.TemporaryDirectory(dir=self.root) as workspace:
+                srv = os.path.join(workspace, "srv")
+                live = os.path.join(workspace, "mnt", "digests", "live")
+                intended = os.path.join(workspace, "mnt", "digests",
+                                        "reports")
+                wrong = os.path.join(srv, "reports")
+                os.makedirs(live)
+                self.directories("unknown", "2026-12-04", root=intended)
+                self.directories("unknown", "2026-12-04", root=wrong)
+                os.symlink(live, os.path.join(srv, "current"))
+                path = os.path.join(srv, "current", "..", "reports")
+                argv, kwargs = [], {}
+                if source.endswith("option"):
+                    chosen = (os.path.relpath(srv, workspace)
+                              + "/current/../reports"
+                              if source == "relative option" else path)
+                    argv = ["--data-dir", chosen]
+                    kwargs = {"environment": {"DATA_DIR": os.path.join(
+                                  workspace, "missing", "..", "reports")},
+                              "dotenv": {"DATA_DIR": "bad\x00path"}}
+                elif source == "environment":
+                    kwargs = {"environment": {"DATA_DIR": path}}
+                else:
+                    kwargs = {"dotenv": {"DATA_DIR": path}}
+                before = snapshot(self.root)
+                removed = os.path.relpath(
+                    os.path.join(intended, "unknown"), self.root)
+                after = {key: value for key, value in before.items()
+                         if key != removed
+                         and not key.startswith(removed + os.sep)}
+                cwd = os.getcwd()
+                try:
+                    os.chdir(workspace)
+                    for apply, expected in ((False, before), (True, after)):
+                        options = argv + (["--apply"] if apply else [])
+                        with mock.patch.object(
+                                config_module, "_resolve_data_dir",
+                                wraps=config_module._resolve_data_dir) \
+                                as resolve:
+                            code, output, _errors, _log = self.clean(
+                                options, data_dir=False, **kwargs)
+                            if source.endswith("option"):
+                                resolve.assert_not_called()
+                        self.assertEqual(0, code)
+                        lines = self.expected_output(
+                            ["unknown"], apply).splitlines()
+                        lines[0] = "archive: " + os.path.realpath(intended)
+                        self.assertEqual("\n".join(lines) + "\n", output)
+                        self.assertEqual(expected, snapshot(self.root))
+                finally:
+                    os.chdir(cwd)
+
+    def test_clean_refuses_unresolved_archive_components(self):
+        self.directories("unknown")
+        file_path = os.path.join(self.root, "file")
+        with open(file_path, "wb") as handle:
+            handle.write(b"not a directory")
+        dangling = os.path.join(self.root, "dangling")
+        os.symlink(os.path.join(self.root, "missing"), dangling)
+        loop = os.path.join(self.root, "loop")
+        os.symlink(loop, loop)
+        before = snapshot(self.root)
+        real_stat = os.stat
+        cases = [
+            (os.path.join(self.root, name, "..", "archive"), None)
+            for name in ("missing", "file", "dangling", "loop")]
+        cases.extend([
+            (file_path, None),
+            (self.archive, PermissionError(errno.EACCES, "Permission denied")),
+            (self.archive, OSError(errno.EIO, "Input/output error")),
+            (os.path.join(self.root, "bad\x00path", "..", "archive"), None)])
+
+        for path, failure in cases:
+            def checked_stat(target, *args, **kwargs):
+                if target == path and failure is not None:
+                    raise failure
+                return real_stat(target, *args, **kwargs)
+
+            sources = (("option",) if "\x00" in path
+                       else ("option", "environment"))
+            for source in sources:
+                kwargs = ({"environment": {"DATA_DIR": path}}
+                          if source == "environment" else {})
+                for apply in (False, True):
+                    argv = ["--apply"] if apply else []
+                    if source == "option":
+                        argv += ["--data-dir", path]
+                    with self.subTest(path=path, failure=failure,
+                                      source=source, apply=apply), \
+                            mock.patch.object(storage.os, "stat",
+                                              side_effect=checked_stat), \
+                            mock.patch.object(storage.shutil,
+                                              "rmtree") as rmtree:
+                        code, output, errors, log = self.clean(
+                            argv, data_dir=False, **kwargs)
+                        self.assertEqual(1, code)
+                        self.assertEqual("", output)
+                        self.assertIn(
+                            "ERROR:ai_digest.cli:cannot read the archive",
+                            log)
+                        self.assertNotIn("Traceback", errors + log)
+                        rmtree.assert_not_called()
+                    self.assertEqual(before, snapshot(self.root))
+
+    def test_clean_refuses_bind_mounted_root(self):
+        self.directories("unknown")
+        before = snapshot(self.root)
+        real_stat = os.stat
+        root_stat = real_stat("/")
+
+        def same_root(path, *args, **kwargs):
+            if path == self.archive:
+                return root_stat
+            return real_stat(path, *args, **kwargs)
+
+        for argv in ([], ["--apply"]):
+            with self.subTest(argv=argv), \
+                    mock.patch.object(storage.os, "stat",
+                                      side_effect=same_root), \
+                    mock.patch.object(storage.os, "scandir") as scandir, \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                code, output, _errors, log = self.clean(argv)
+                self.assertEqual(1, code)
+                self.assertEqual("", output)
+                self.assertIn("ERROR:ai_digest.cli:cannot read the archive",
+                              log)
+                self.assertIn("filesystem root", log)
+                scandir.assert_not_called()
+                rmtree.assert_not_called()
+            self.assertEqual(before, snapshot(self.root))
+
+    def test_clean_escapes_names(self):
+        names = ["new\nline", "tab\tname", "esc\x1bname", "back\\slash",
+                 "日本語", " spaced ", os.fsdecode(b"bad\xff")]
+        for name in names:
+            os.makedirs(os.path.join(self.archive, name))
+        self.make("2026-12-01")
+        shown = {"new\nline": r"'new\nline'", "tab\tname": r"'tab\tname'",
+                 "esc\x1bname": r"'esc\x1bname'",
+                 "back\\slash": r"'back\\slash'", "日本語": "日本語",
+                 " spaced ": " spaced ",
+                 os.fsdecode(b"bad\xff"): r"'bad\udcff'"}
+        ordered = [shown[name] for name in sorted(names)]
+        before = snapshot(self.root)
+
+        code, output, _errors, _log = self.clean([])
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(ordered, False), output)
+        self.assertEqual(len(names) + 3, len(output.splitlines()))
+        self.assertEqual(before, snapshot(self.root))
+
+        code, output, _errors, _log = self.clean(["--apply"])
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(ordered, True), output)
+        self.assertEqual(["2026-12-01"], os.listdir(self.archive))
+
+    def test_clean_escapes_archive_override(self):
+        basename = "archive\nforged\t\x1b\\name"
+        archive = os.path.join(self.root, basename)
+        self.directories("unknown", "2026-12-04", root=archive)
+        before = snapshot(self.root)
+        after = before.copy()
+        del after[os.path.join(basename, "unknown")]
+        del after[os.path.join(basename, "unknown", "file.txt")]
+        archive_line = "archive: " + ascii(os.path.realpath(archive))
+        log_prefix = "INFO:ai_digest.cli:command line overrides: data_dir="
+        log_line = log_prefix + ascii(os.path.abspath(archive))
+        argv = ["--data-dir", archive]
+
+        for apply, expected_tree in ((False, before), (True, after)):
+            with self.subTest(apply=apply):
+                options = argv + (["--apply"] if apply else [])
+                code, output, _errors, log = self.clean(options,
+                                                        data_dir=False)
+
+                self.assertEqual(0, code)
+                expected_lines = self.expected_output(
+                    ["unknown"], apply).splitlines()
+                expected_lines[0] = archive_line
+                self.assertEqual("\n".join(expected_lines) + "\n", output)
+                self.assertEqual([log_line], [
+                    line for line in log.splitlines()
+                    if line.startswith(log_prefix)])
+                self.assertNotIn("archive\nforged", log)
+                self.assertNotIn("\t", log)
+                self.assertNotIn("\x1b", log)
+                self.assertNotIn(archive, log)
+                self.assertEqual(expected_tree, snapshot(self.root))
+
+    def test_clean_empty_and_repeat(self):
+        for argv in ([], ["--apply"]):
+            code, output, _errors, _log = self.clean(argv)
+            self.assertEqual(0, code)
+            self.assertEqual(self.expected_output([], bool(argv)), output)
+        self.assertEqual([], os.listdir(self.archive))
+
+        self.directories("unknown")
+        self.make("2026-12-01")
+        code, output, _errors, _log = self.clean(["--apply"])
+        self.assertEqual(0, code)
+        self.assertEqual(self.expected_output(["unknown"], True), output)
+        after = snapshot(self.root)
+        for argv in ([], ["--apply"]):
+            code, output, _errors, _log = self.clean(argv)
+            self.assertEqual(0, code)
+            self.assertEqual(self.expected_output([], bool(argv)), output)
+            self.assertEqual(after, snapshot(self.root))
+
+    def test_clean_scope_and_no_clock(self):
+        other = os.path.join(self.root, "other")
+        base = os.path.join(self.root, "base")
+        default = os.path.join(base, "data", "reports")
+        for root in (self.archive, other, default):
+            self.directories("unknown", root=root)
+        trimmed = "  {0}  ".format(self.archive)
+        for label, chosen, kwargs in (
+                ("environment", other,
+                 {"environment": dict(self.BATCH, DATA_DIR=other)}),
+                ("dotenv", other,
+                 {"dotenv": dict(self.BATCH, DATA_DIR=other)}),
+                ("environment over dotenv", self.archive,
+                 {"environment": {"DATA_DIR": self.archive},
+                  "dotenv": {"DATA_DIR": other}}),
+                ("option", self.archive,
+                 {"environment": dict(self.BATCH, DATA_DIR=other),
+                  "argv": ["--data-dir", trimmed]}),
+                ("default", default, {"environment": self.BATCH})):
+            argv = ["--apply"] + kwargs.pop("argv", [])
+            before = snapshot(self.root)
+            changed = os.path.join(os.path.relpath(chosen, self.root),
+                                   "unknown")
+            with self.subTest(case=label), \
+                    mock.patch.object(config_module, "BASE_DIR", base), \
+                    mock.patch.object(cli, "_host_date",
+                                      side_effect=AssertionError("clock")), \
+                    mock.patch("socket.socket",
+                               side_effect=AssertionError("network")), \
+                    mock.patch("socket.create_connection",
+                               side_effect=AssertionError("network")):
+                # A clock read would exhaust the empty side effect.
+                code, output, _errors, _log = self.clean(
+                    argv, now=[], data_dir=False, **kwargs)
+
+                self.assertEqual(0, code)
+                self.assertEqual(
+                    "archive: {0}\n".format(os.path.realpath(chosen)),
+                    output.splitlines(True)[0])
+                self.assertEqual(
+                    {key: value for key, value in before.items()
+                     if key != changed
+                     and not key.startswith(changed + os.sep)},
+                    snapshot(self.root))
 
 
 if __name__ == "__main__":
