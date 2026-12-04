@@ -622,8 +622,8 @@ def local_midnight_after(day: date) -> datetime:
                 offsets.add((midnight + timedelta(hours=hours))
                             .astimezone().utcoffset())
             except (OverflowError, OSError, ValueError):
-                # A probe past either end of the datetime range reads
-                # nothing; the probes that remain still see the offsets.
+                # Ignore probes outside the datetime range. The remaining
+                # probes still see the offsets.
                 continue
         if not offsets:
             raise ValueError("no offset can be read")
@@ -733,32 +733,32 @@ def describe_empty_collection(result: CollectionResult,
     lookback_hours, which a past report date did not search.
     """
     if result.sources_total == 0:
-        return ("no source configured; set ARXIV_CATEGORIES or "
-                "NEWS_FEED_URLS")
+        return ("no source configured. Set ARXIV_CATEGORIES or "
+                "NEWS_FEED_URLS.")
 
     detail = "; ".join(result.failures)
     if result.sources_failed == result.sources_total:
-        return ("no entry collected: all {0} sources failed, so nothing "
-                "was read at all; check the network connection, the "
-                "proxy settings and the configured URLs ({1})".format(
+        return ("no entry collected: all {0} sources failed, so nothing was "
+                "read at all. Check the network connection, the proxy "
+                "settings and the configured URLs ({1}).".format(
                     result.sources_total, detail))
 
     if result.items_seen == 0:
-        reached = ("{0} of {1} sources answered but returned no item at "
-                   "all; check ARXIV_CATEGORIES and NEWS_FEED_URLS".format(
+        reached = ("{0} of {1} sources answered but returned no item at all. "
+                   "Check ARXIV_CATEGORIES and NEWS_FEED_URLS.".format(
                        result.sources_read, result.sources_total))
     else:
         scope = ("within the last {0} hours".format(lookback_hours)
                  if window is None else window)
         reached = ("{0} of {1} sources answered and offered {2} items, none "
-                   "of them published {3}; raise "
-                   "--lookback-hours or LOOKBACK_HOURS, or review "
-                   "ARXIV_CATEGORIES and NEWS_FEED_URLS".format(
+                   "of them published {3}. Raise --lookback-hours or "
+                   "LOOKBACK_HOURS, or review ARXIV_CATEGORIES and "
+                   "NEWS_FEED_URLS.".format(
                        result.sources_read, result.sources_total,
                        result.items_seen, scope))
     if result.sources_failed:
-        return ("no entry collected: {0}; the remaining {1} could not be "
-                "read ({2})".format(reached, result.sources_failed, detail))
+        return ("no entry collected: {0} The remaining {1} could not be read "
+                "({2}).".format(reached, result.sources_failed, detail))
     return "no entry collected: {0}".format(reached)
 
 
@@ -930,7 +930,8 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
             collection, config.lookback_hours, searched))
         return 1
     if collection.sources_failed:
-        logger.warning("continuing with %d of %d sources; %d failed (%s)",
+        logger.warning("continuing with %d of %d sources. A total of %d "
+                       "failed (%s).",
                        collection.sources_read, collection.sources_total,
                        collection.sources_failed,
                        "; ".join(collection.failures))
@@ -1114,8 +1115,8 @@ def command_prune(args: argparse.Namespace, config: Config) -> int:
     for date in dates:
         print("  {0}".format(date))
     if not args.apply:
-        print("dry run: nothing was deleted; add --apply to delete "
-              "the {0} reports listed".format(len(dates)))
+        print("dry run: nothing was deleted. Add --apply to delete the {0} "
+              "reports listed.".format(len(dates)))
         return 0
 
     deleted = []
@@ -1124,9 +1125,9 @@ def command_prune(args: argparse.Namespace, config: Config) -> int:
             remove_report(config.data_dir, date)
         except (OSError, RuntimeError) as error:
             logger.error(
-                "deleting the report for %s failed, and its directory may "
-                "be partly deleted: %s; %d of %d reports were deleted "
-                "before it (%s) and the remaining %d were not attempted",
+                "deleting the report for %s failed, and its directory may be "
+                "partly deleted: %s. Before the failure, %d of %d reports "
+                "were deleted (%s). The remaining %d were not attempted.",
                 date, error, len(deleted), len(dates),
                 ", ".join(deleted) or "none",
                 len(dates) - len(deleted) - 1)
@@ -1182,8 +1183,8 @@ def command_clean(args: argparse.Namespace, config: Config) -> int:
     for name in names:
         print("  {0}".format(_display_name(name)))
     if not args.apply:
-        print("dry run: nothing was deleted; add --apply to delete "
-              "the {0} directories listed".format(len(names)))
+        print("dry run: nothing was deleted. Add --apply to delete the {0} "
+              "directories listed.".format(len(names)))
         return 0
 
     deleted = []
@@ -1193,8 +1194,8 @@ def command_clean(args: argparse.Namespace, config: Config) -> int:
         except (OSError, RuntimeError) as error:
             logger.error(
                 "deleting the directory %s failed, and it may be partly "
-                "deleted: %s; %d of %d directories were deleted before it "
-                "(%s) and the remaining %d were not attempted",
+                "deleted: %s. Before the failure, %d of %d directories were "
+                "deleted (%s). The remaining %d were not attempted.",
                 _display_name(name), _display_error(error), len(deleted),
                 len(names),
                 ", ".join(_display_name(item) for item in deleted) or "none",
@@ -1260,10 +1261,9 @@ def add_summarizer_options(parser: argparse.ArgumentParser) -> None:
                         help="model asked for on the endpoint "
                              "(SUMMARIZER_MODEL)")
     parser.add_argument("--summarizer-base-url",
-                        help="base URL of the endpoint; required by "
-                             "the openai-compatible backend, which "
-                             "expects the version path in it "
-                             "(SUMMARIZER_BASE_URL)")
+                        help="base URL of the endpoint. The openai-compatible "
+                             "backend requires this URL with the version path "
+                             "(SUMMARIZER_BASE_URL).")
     parser.add_argument("--summarizer-max-retries", type=non_negative_int,
                         help="retries the SDK may spend on one request "
                              "(SUMMARIZER_MAX_RETRIES)")
@@ -1303,10 +1303,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     run_parser = subparsers.add_parser(
         "run", help="collect, summarize and render a new report")
     run_parser.add_argument("--date", type=report_date,
-                            help="report date, YYYY-MM-DD, today or "
-                                 "earlier on the host's calendar; a past "
-                                 "date collects the LOOKBACK_HOURS before "
-                                 "the midnight after it")
+                            help="report date, YYYY-MM-DD, today or earlier "
+                                 "on the host's calendar. A past date "
+                                 "collects the LOOKBACK_HOURS before the "
+                                 "midnight after it.")
     run_parser.add_argument("--no-images", action="store_true",
                             help="never scrape, generate every card")
     add_topics_option(run_parser)
@@ -1346,8 +1346,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                               help="calendar days of reports to keep, "
                                    "today included (default: 90)")
     prune_parser.add_argument("--apply", action="store_true",
-                              help="delete the listed reports; without "
-                                   "it nothing is changed")
+                              help="delete the listed reports. Without it, "
+                                   "nothing is changed.")
     add_common_options(prune_parser)
     prune_parser.set_defaults(handler=command_prune, loader=load_list_config)
 
@@ -1355,8 +1355,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "clean", help="list directories with invalid date names, and "
                       "delete them with --apply")
     clean_parser.add_argument("--apply", action="store_true",
-                              help="delete the listed directories; without "
-                                   "it nothing is changed")
+                              help="delete the listed directories. Without "
+                                   "it, nothing is changed.")
     add_common_options(clean_parser)
     clean_parser.set_defaults(handler=command_clean, loader=load_clean_config)
 

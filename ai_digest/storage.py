@@ -295,8 +295,8 @@ def _publish(staging_dir: str, final_dir: str, date: str) -> None:
         except OSError as rollback_error:
             raise ReportPublicationError(
                 "publishing the report for {0} failed ({1}), and the "
-                "previous report could not be restored ({2}); it is kept "
-                "at {3}".format(date, error, rollback_error,
+                "previous report could not be restored ({2}). "
+                "It is kept at {3}.".format(date, error, rollback_error,
                                backup_dir)) from rollback_error
         _remove_best_effort(staging_dir)
         raise ReportPublicationError(
@@ -643,7 +643,7 @@ def _is_identified_report(root: str, name: str) -> bool:
     root/name must be a real directory holding a regular report.json
     that reads as load_report() reads it. A mount at or below that
     directory excludes the entire report before its contents are read.
-    lstat() checks the directory, its parent and report.json; mountinfo
+    lstat() checks the directory, its parent and report.json. Mountinfo
     also catches bind mounts and nested mounts. A name that has
     disappeared or a corrupt report is not a candidate. A failure to
     examine the report or determine its mount state is raised with the
@@ -734,8 +734,8 @@ def remove_report(data_dir: str, date: str) -> None:
     root = os.path.realpath(data_dir)
     if not is_valid_date(date) or not _is_identified_report(root, date):
         raise RuntimeError(
-            "{0} no longer names a stored report in {1}; it was not "
-            "removed".format(date, root))
+            "{0} no longer names a stored report in {1}. "
+            "It was not removed.".format(date, root))
     shutil.rmtree(os.path.join(root, date))
 
 
@@ -859,12 +859,12 @@ def remove_invalid_date_directory(data_dir: str, name: str) -> None:
     if (name in ("", os.curdir, os.pardir) or os.sep in name
             or "\x00" in name):
         raise RuntimeError(
-            "{0} is not a single directory name in {1}; nothing was "
-            "removed".format(name, root))
+            "{0} is not a single directory name in {1}. "
+            "Nothing was removed.".format(name, root))
     if not _is_invalid_date_directory(root, name):
         raise RuntimeError(
-            "{0} no longer names an invalid date directory in {1}; it was "
-            "not removed".format(name, root))
+            "{0} no longer names an invalid date directory in {1}. It was not "
+            "removed.".format(name, root))
     shutil.rmtree(os.path.join(root, name))
 
 

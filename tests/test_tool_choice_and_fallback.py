@@ -266,7 +266,7 @@ class ConfigurationTest(unittest.TestCase):
     def test_rejects_an_unknown_fallback_value(self):
         loaded = self.load({"SUMMARIZER_TEXT_JSON_FALLBACK": "yes"})
 
-        with self.assertRaisesRegex(RuntimeError, "expected one of"):
+        with self.assertRaisesRegex(RuntimeError, "It must be one of"):
             loaded.validate_protocol_options()
 
     def test_rejects_negative_retries(self):

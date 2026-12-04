@@ -203,8 +203,8 @@ def _fetch_category(category: str, max_results: int, timeout: int,
                 if response.status_code == 429 and not is_last_attempt:
                     delay = RATE_LIMIT_RETRY_DELAYS[attempt - 1]
                     logger.warning(
-                        "arXiv request returned 429 for %s; retrying in "
-                        "%d seconds (%d/%d)", category, int(delay), attempt,
+                        "arXiv request returned 429 for %s. Retrying in %d "
+                        "seconds (%d/%d).", category, int(delay), attempt,
                         len(RATE_LIMIT_RETRY_DELAYS))
                     retry = True
                 else:

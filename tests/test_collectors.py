@@ -972,7 +972,7 @@ class EmptyCollectionMessageTest(unittest.TestCase):
                                 failures=["b: timed out"])
 
         self.assertIn("3 of 4 sources answered", message)
-        self.assertIn("the remaining 1 could not be read", message)
+        self.assertIn("The remaining 1 could not be read", message)
         self.assertIn("b: timed out", message)
 
     def test_names_the_searched_window_instead_of_the_last_hours(self):

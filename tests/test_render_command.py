@@ -291,7 +291,7 @@ class StoredWindowRenderTest(unittest.TestCase):
     """
     render and the viewer name the UTC start and end a report records,
     and only when they agree with its lookback_hours. A valid length
-    alone keeps its former text; a missing length uses the configured
+    alone keeps its former text. A missing length uses the configured
     value, a malformed length names an unknown period, and a demo
     names the sample. No instant is inferred, and report.json and the
     topic images stay exactly as they were.

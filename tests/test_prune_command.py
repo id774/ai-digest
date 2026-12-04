@@ -462,10 +462,9 @@ class RefusedOptionTest(PruneTestCase):
                 self.assertEqual(before, snapshot(self.root))
 
     def test_a_value_int_cannot_parse_is_a_usage_error(self):
-        # Python 3.11 and later limit how many digits int() converts.
-        # Where the limit applies the value is refused like any other
-        # unparsable one; where it does not, it is merely beyond the
-        # date range and keeps everything.
+        # Account for the digit limit in Python 3.11 and later. Where it
+        # applies, refuse the value as unparseable. Otherwise, the value
+        # exceeds the date range and every report is kept.
         self.make("2026-09-02")
         before = snapshot(self.root)
         digits = "9" * 5000
@@ -669,9 +668,9 @@ class DeletionFailureTest(PruneTestCase):
         self.assertIn("deleted 2026-09-01", output)
         self.assertNotIn("deleted 2026-09-02", output)
         self.assertIn("deleting the report for 2026-09-02 failed, and its "
-                      "directory may be partly deleted: simulated failure; "
-                      "1 of 3 reports were deleted before it (2026-09-01) "
-                      "and the remaining 1 were not attempted", log)
+                      "directory may be partly deleted: simulated failure. "
+                      "Before the failure, 1 of 3 reports were deleted "
+                      "(2026-09-01). The remaining 1 were not attempted.", log)
         self.assertEqual(without(before, "2026-09-01"), snapshot(self.root))
 
     def test_a_candidate_that_became_corrupt_is_not_deleted(self):
@@ -693,7 +692,7 @@ class DeletionFailureTest(PruneTestCase):
         self.assertEqual(1, code)
         rmtree.assert_not_called()
         self.assertIn("2026-09-01 no longer names a stored report", log)
-        self.assertIn("0 of 3 reports were deleted before it (none)", log)
+        self.assertIn("0 of 3 reports were deleted (none)", log)
         self.assertNotIn("deleted 2026-", output)
         for date in self.DATES:
             self.assertTrue(os.path.isdir(os.path.join(self.archive, date)))
@@ -780,9 +779,8 @@ class ReportReadErrorTest(PruneTestCase):
                 self.assertIn("ERROR ai_digest.cli", log.replace(":", " "))
                 self.assertIn("deleting the report for 2026-09-02 failed", log)
                 self.assertIn(cause, log)
-                self.assertIn("1 of 3 reports were deleted before it "
-                              "(2026-09-01) and the remaining 1 were not "
-                              "attempted", log)
+                self.assertIn("1 of 3 reports were deleted (2026-09-01). "
+                              "The remaining 1 were not attempted.", log)
                 self.assertEqual(5, read_table.call_count)
                 rmtree.assert_called_once_with(
                     os.path.join(os.path.dirname(target), "2026-09-01"))
@@ -900,8 +898,8 @@ class ReportReadErrorTest(PruneTestCase):
         self.assertNotIn("deleted 2026-09-02", output)
         self.assertIn("deleting the report for 2026-09-02 failed", log)
         self.assertIn("Input/output error", log)
-        self.assertIn("1 of 3 reports were deleted before it (2026-09-01) "
-                      "and the remaining 1 were not attempted", log)
+        self.assertIn("1 of 3 reports were deleted (2026-09-01). "
+                      "The remaining 1 were not attempted.", log)
         self.assertEqual(without(before, "2026-09-01"), snapshot(self.root))
 
     def failing_parent(self, date, error, active=lambda: True):
@@ -985,8 +983,8 @@ class ReportReadErrorTest(PruneTestCase):
         self.assertNotIn("deleted 2026-09-02", output)
         self.assertIn("deleting the report for 2026-09-02 failed", log)
         self.assertIn("Input/output error", log)
-        self.assertIn("1 of 3 reports were deleted before it (2026-09-01) "
-                      "and the remaining 1 were not attempted", log)
+        self.assertIn("1 of 3 reports were deleted (2026-09-01). "
+                      "The remaining 1 were not attempted.", log)
         self.assertEqual(without(before, "2026-09-01"), snapshot(self.root))
 
     def test_a_corrupt_or_missing_report_is_still_skipped(self):
@@ -1044,8 +1042,8 @@ class ReportReadErrorTest(PruneTestCase):
         self.assertNotIn("deleted 2026-09-02", output)
         self.assertIn("deleting the report for 2026-09-02 failed", log)
         self.assertIn("Permission denied", log)
-        self.assertIn("1 of 3 reports were deleted before it (2026-09-01) "
-                      "and the remaining 1 were not attempted", log)
+        self.assertIn("1 of 3 reports were deleted (2026-09-01). "
+                      "The remaining 1 were not attempted.", log)
         self.assertEqual(without(before, "2026-09-01"), snapshot(self.root))
 
     def test_render_still_reads_an_unreadable_report_as_missing(self):
@@ -1246,8 +1244,8 @@ class CleanCommandTest(PruneTestCase):
             lines += ["deleted {0}".format(name) for name in names]
             lines.append("deleted {0} of {0} directories".format(len(names)))
         else:
-            lines.append("dry run: nothing was deleted; add --apply to "
-                         "delete the {0} directories listed".format(
+            lines.append("dry run: nothing was deleted. Add --apply to "
+                         "delete the {0} directories listed.".format(
                              len(names)))
         return "\n".join(lines) + "\n"
 
@@ -1532,8 +1530,9 @@ class CleanCommandTest(PruneTestCase):
                     "ERROR:ai_digest.cli:deleting the directory b failed, "
                     "and it may be partly deleted: ", log)
                 self.assertIn(cause, log)
-                self.assertIn("; 1 of 3 directories were deleted before it "
-                              "(a) and the remaining 1 were not attempted",
+                self.assertIn(". Before the failure, 1 of 3 directories were "
+                              "deleted (a). The remaining 1 were not "
+                              "attempted.",
                               log)
                 attempted = [os.path.basename(call.args[0])
                              for call in rmtree.call_args_list]
@@ -1807,7 +1806,7 @@ class CleanCommandTest(PruneTestCase):
                                side_effect=AssertionError("network")), \
                     mock.patch("socket.create_connection",
                                side_effect=AssertionError("network")):
-                # A clock read would exhaust the empty side effect.
+                # Detect any clock read through the empty side effect.
                 code, output, _errors, _log = self.clean(
                     argv, now=[], data_dir=False, **kwargs)
 

@@ -202,7 +202,7 @@ def main(argv=None):
 
     dates = list_dates(data_dir)
     if not dates:
-        logger.error("no report in %s; run 'python cli.py demo' first",
+        logger.error("no report in %s. Run 'python cli.py demo' first.",
                      data_dir)
         return 1
     date = args.date or dates[0]

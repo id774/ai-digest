@@ -413,7 +413,7 @@ whichever is configured.
 An old name is refused rather than read, and the message names its replacement:
 
 ```
-ANTHROPIC_API_KEY is no longer read by ai-digest; use SUMMARIZER_API_KEY.
+ANTHROPIC_API_KEY is no longer read by ai-digest. Use SUMMARIZER_API_KEY.
 ```
 
 Presence is what is refused, not the value: an exported but empty
@@ -561,14 +561,14 @@ Every source that answered normally but had nothing recent to offer:
 ```
 INFO ai_digest.collectors.arxiv: collected 0 arXiv papers from 5 of 5 categories (300 papers offered, look back 24 hours)
 INFO ai_digest.collectors.news_rss: collected 0 news articles from 7 of 7 feeds (140 articles offered, look back 24 hours)
-ERROR ai_digest.cli: no entry collected: 12 of 12 sources answered and offered 440 items, none of them published within the last 24 hours; raise --lookback-hours or LOOKBACK_HOURS, or review ARXIV_CATEGORIES and NEWS_FEED_URLS
+ERROR ai_digest.cli: no entry collected: 12 of 12 sources answered and offered 440 items, none of them published within the last 24 hours. Raise --lookback-hours or LOOKBACK_HOURS, or review ARXIV_CATEGORIES and NEWS_FEED_URLS.
 ```
 
 Nothing reachable at all:
 
 ```
 WARNING ai_digest.collectors.arxiv: arXiv request failed for cs.AI: HTTPSConnectionPool(host='export.arxiv.org', port=443): Max retries exceeded
-ERROR ai_digest.cli: no entry collected: all 12 sources failed, so nothing was read at all; check the network connection, the proxy settings and the configured URLs (arXiv cs.AI: ...)
+ERROR ai_digest.cli: no entry collected: all 12 sources failed, so nothing was read at all. Check the network connection, the proxy settings and the configured URLs (arXiv cs.AI: ...).
 ```
 
 An empty window is expected, not a bug, and it is unrelated to
@@ -654,7 +654,7 @@ started.
 
 This is an incompatible change to `run --date`, which used to file the report
 under the given date while still collecting the hours before the run. It
-collects the day again; it does not reproduce the report the original run
+collects the day again. It does not reproduce the report the original run
 would have written:
 
 - A feed lists only what its publisher still keeps, so an article that has
@@ -876,23 +876,23 @@ Every failure names its cause at `ERROR` level and ends the run:
 
 | Log line | Usually means |
 |---|---|
-| `SUMMARIZER_BACKEND is 'X'; expected one of: ...` | A typo in a setting. The run stops before collecting, so no request is spent on it |
+| `SUMMARIZER_BACKEND is 'X'. It must be one of ...` | A typo in a setting. The run stops before collecting, so no request is spent on it |
 | `SUMMARIZER_BACKEND is 'claude', which named a vendor ...` | A value from before the rename. The message names its replacement, see [Renamed settings](#renamed-settings) |
-| `ANTHROPIC_API_KEY is no longer read by ai-digest; use ...` | A setting from before the rename is still exported. See [Renamed settings](#renamed-settings) |
-| `MAX_OUTPUT_TOKENS is 0; expected a positive number.` | Same, for the output budget. `SUMMARIZER_TIMEOUT` is refused the same way |
+| `ANTHROPIC_API_KEY is no longer read by ai-digest. Use SUMMARIZER_API_KEY.` | A setting from before the rename is still exported. See [Renamed settings](#renamed-settings) |
+| `MAX_OUTPUT_TOKENS is 0. It must be a positive number.` | Same, for the output budget. `SUMMARIZER_TIMEOUT` is refused the same way |
 | `SUMMARIZER_API_KEY or SUMMARIZER_AUTH_TOKEN is required.` | No credential is configured, and `SUMMARIZER_BACKEND` is not `plain` |
 | `no entry collected: ...` | The window held nothing, or the sources could not be reached. The message distinguishes the two. See ["no entry collected"](#no-entry-collected) |
 | `summarization failed: ...` | The request was made and produced no report. The `api response:` line logged beside it says what came back |
 | `Model returned no build_report tool call` | The endpoint answered without calling the tool. See [When the endpoint returns no tool call](#when-the-endpoint-returns-no-tool-call) |
-| `... so the report is truncated; lower MAX_TOPICS or raise MAX_OUTPUT_TOKENS` | The answer was cut off mid-object. A truncated report is refused rather than published in part |
+| `... so the report is truncated. Lower MAX_TOPICS or raise MAX_OUTPUT_TOKENS.` | The answer was cut off mid-object. A truncated report is refused rather than published in part |
 | `the model returned no usable topic` | The answer arrived and validated into nothing. `--verbose` dumps the whole response body |
 | `no stored report for DATE` | `render` was given a date the archive does not hold |
 
 A degraded source produces a `WARNING`, not a failed run. An unreachable feed,
 a page that cannot be scraped, and a refused image each allow the run to
 continue through the existing fallback behavior. For example,
-`continuing with 11 of 12 sources; 1 failed (...)` describes a run that still
-wrote a report.
+`continuing with 11 of 12 sources. A total of 1 failed (...).` describes a run
+that still wrote a report.
 
 The viewer returns `404` for an unknown route, an invalid date, or a date
 with no stored report. These cases deliberately have the same response,

@@ -318,8 +318,8 @@ def _extract_tool_input(message: Any,
             if stop_reason == "max_tokens":
                 raise RuntimeError(
                     "Model hit max_tokens while writing the build_report "
-                    "arguments, so the report is truncated; lower "
-                    "MAX_TOPICS or raise MAX_OUTPUT_TOKENS."
+                    "arguments, so the report is truncated. Lower MAX_TOPICS "
+                    "or raise MAX_OUTPUT_TOKENS."
                 )
             tool_input = getattr(block, "input", {})
             if isinstance(tool_input, str):
@@ -337,19 +337,20 @@ def _extract_tool_input(message: Any,
     if text_json_fallback and stop_reason != "max_tokens":
         payload = _text_json_report(message)
         if payload is not None:
-            logger.warning("no tool call; read the report from a text block "
-                           "because SUMMARIZER_TEXT_JSON_FALLBACK=enabled")
+            logger.warning("no tool call. The report was read from a text "
+                           "block because "
+                           "SUMMARIZER_TEXT_JSON_FALLBACK=enabled.")
             return payload
 
     types = _block_types(message)
     if stop_reason == "max_tokens" and "thinking" in types:
         raise RuntimeError(
             "Model exhausted max_tokens in thinking before returning the "
-            "build_report tool call; set SUMMARIZER_THINKING_MODE=disabled."
+            "build_report tool call. Set SUMMARIZER_THINKING_MODE=disabled."
         )
     raise RuntimeError(
-        "Model returned no build_report tool call; stop_reason={0}, "
-        "content_types={1}.".format(stop_reason, ",".join(types) or "none")
+        "Model returned no build_report tool call. The stop_reason is {0}, and "
+        "content_types is {1}.".format(stop_reason, ",".join(types) or "none")
     )
 
 
