@@ -39,6 +39,9 @@
 #  beyond reading .env: an explicit or a probed candidate is opened
 #  with Pillow to check it is actually a usable font.
 #
+#  The clean loader preserves parent segments in DATA_DIR for filesystem
+#  resolution before removal.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -148,6 +151,8 @@
 #      TCP port used by the development server and by gunicorn.
 #
 #  Version History:
+#  v2.7 2026-12-04
+#       Preserve archive path components for the clean command.
 #  v2.6 2026-12-02
 #       Bound LOOKBACK_HOURS by the end of the selected collection window,
 #       which for a past report date is midnight after that date.
@@ -813,11 +818,15 @@ def _refuse_legacy_variables(env: Dict[str, str]) -> None:
             )
 
 
-def _resolve_data_dir(env: Dict[str, str]) -> str:
+def _resolve_data_dir(env: Dict[str, str],
+                      preserve_components: bool = False) -> str:
     """ Resolve DATA_DIR, the one setting every execution path shares. """
     data_dir = (_setting(env, "DATA_DIR") or "").strip()
     if not data_dir:
         data_dir = os.path.join(BASE_DIR, "data", "reports")
+    if preserve_components:
+        return (data_dir if os.path.isabs(data_dir)
+                else os.path.join(os.getcwd(), data_dir))
     return os.path.abspath(data_dir)
 
 
@@ -931,6 +940,14 @@ def load_list_config(overridden: Collection[str] = ()) -> Config:
     env = _dotenv_values()
     return Config(**_resolve_fields(
         {"data_dir": lambda: _resolve_data_dir(env)}, overridden))
+
+
+def load_clean_config(overridden: Collection[str] = ()) -> Config:
+    """ Build clean's DATA_DIR, preserving components for the filesystem. """
+    env = _dotenv_values()
+    return Config(**_resolve_fields(
+        {"data_dir": lambda: _resolve_data_dir(
+            env, preserve_components=True)}, overridden))
 
 
 def load_render_config(overridden: Collection[str] = ()) -> Config:

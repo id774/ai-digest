@@ -378,11 +378,30 @@ It makes no API request and costs nothing. Deletion cannot be undone, and
 collecting a date again does not bring its report back, so take the backup
 above first if any of those reports must be kept.
 Run it at a time when the scheduled batch is not running and no `run`, `demo`,
-`render` or other `prune` is writing to the archive, because nothing locks the
-archive against two commands writing to it at once. Keep the archive's mount
-layout unchanged for the whole command; prune does not lock the mount namespace.
+`render`, `clean` or other `prune` is writing to the archive, because nothing
+locks the archive against two commands writing to it at once. Keep the
+archive's mount layout unchanged throughout the command. Prune does
+not lock the mount namespace.
 The viewer can keep serving meanwhile. Pruning is not meant to be scheduled: it
 is run when an operator decides to.
+
+**Clean invalid date directories** by hand if a dedicated report archive
+contains directories with invalid date names. Preview first, then remove:
+
+```sh
+sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py clean'
+sudo -u ai-digest sh -c 'cd /opt/ai-digest && .venv/bin/python cli.py clean --apply'
+```
+
+The command keeps valid date names, files, symbolic links, internal staging
+and backup directories, and any directory with a mount at or below it. Other
+non-date directories may be removed, including manually created backup
+folders. Use only a dedicated archive and back up anything that must be kept.
+The filesystem root is refused, including a bind mount of it. An archive path
+that cannot be resolved through the filesystem is refused. As with `prune`,
+keep the archive and mount layout unchanged, run no concurrent archive writer,
+and run the command only when an operator chooses to. It needs no API or
+network access.
 
 ## When a run fails
 

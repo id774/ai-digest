@@ -34,6 +34,13 @@
 #  Linux mountinfo must be readable for the mount check. Symbolic links
 #  are never followed during deletion.
 #
+#  Cleaning invalid date directories uses prunable_invalid_dates() and
+#  remove_invalid_date_directory(), keeping valid date names, staging
+#  and backup directories, links and mount boundaries. It does not
+#  inspect report.json and refuses the filesystem root.
+#  The clean guard also refuses a bind mount of the filesystem root
+#  and an unresolved archive path.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -44,6 +51,8 @@
 #  - See requirements.txt (config.py supplies the topic limit)
 #
 #  Version History:
+#  v1.9 2026-12-04
+#       Select and remove invalid date directories with mount protection.
 #  v1.8 2026-12-03
 #       Read and format stored UTC collection windows and prune old reports
 #       on request, protecting mount boundaries including bind mounts.
@@ -71,6 +80,7 @@
 ########################################################################
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -727,6 +737,135 @@ def remove_report(data_dir: str, date: str) -> None:
             "{0} no longer names a stored report in {1}; it was not "
             "removed".format(date, root))
     shutil.rmtree(os.path.join(root, date))
+
+
+def _clean_root(data_dir: str) -> str:
+    """
+    Return the real path of the archive to clean, refusing the
+    filesystem root, including bind mounts, and unresolved paths.
+
+    Check the original path through stat() before using its real path,
+    so that missing or non-directory components cannot be skipped.
+
+    Raises:
+        RuntimeError: The archive names the filesystem root or contains NUL.
+        OSError: The original path cannot be resolved to a directory, or
+            either filesystem identity cannot be read.
+    """
+    try:
+        root = os.path.realpath(data_dir)
+        if root != "/":
+            archive = os.stat(data_dir)
+            if not stat.S_ISDIR(archive.st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), data_dir)
+            filesystem_root = os.stat("/")
+            if (archive.st_dev != filesystem_root.st_dev
+                    or archive.st_ino != filesystem_root.st_ino):
+                return root
+    except ValueError as error:
+        raise RuntimeError("cannot resolve the archive {0}: {1}".format(
+            data_dir, error)) from error
+    raise RuntimeError(
+        "{0} resolves to the filesystem root, which is never "
+        "cleaned".format(data_dir))
+
+
+def _is_invalid_date_directory(root: str, name: str) -> bool:
+    """
+    Return True when root/name is a directory clean may remove.
+
+    The name must fail is_valid_date() and start with neither the
+    staging nor the backup prefix. lstat() must show a real directory
+    on the archive's device with an inode other than the archive's,
+    and mountinfo must show no mount at or below it. Its contents,
+    report.json included, are never read. A name that has disappeared
+    is not a candidate.
+
+    Raises:
+        OSError: The directory or the archive could not be examined, or
+            mountinfo could not be read or parsed.
+    """
+    if is_valid_date(name) or name.startswith((STAGING_PREFIX,
+                                               BACKUP_PREFIX)):
+        return False
+    path = os.path.join(root, name)
+    try:
+        entry = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise OSError("cannot examine the directory {0}: {1}".format(
+            name, error)) from error
+    if not stat.S_ISDIR(entry.st_mode):
+        return False
+    try:
+        parent = os.lstat(root)
+        if entry.st_dev != parent.st_dev or entry.st_ino == parent.st_ino:
+            return False
+        return not _has_mount_at_or_below(path)
+    except OSError as error:
+        raise OSError("cannot examine the directory {0}: {1}".format(
+            name, error)) from error
+
+
+def prunable_invalid_dates(data_dir: str) -> List[str]:
+    """
+    Return the names of the directories with invalid date names directly
+    under the archive, in sorted order.
+
+    A name qualifies when it is not a valid ASCII YYYY-MM-DD calendar
+    date, does not start with the staging or backup prefix, and names a
+    real directory that is neither a mount point nor holds a mount at
+    or below it. Valid dates, including future ones, files, links and
+    reserved directories are never returned, and report.json is not
+    read. A name that disappears while it is examined is left out.
+    Nothing is changed.
+
+    Args:
+        data_dir: The archive. Its real directory is what is examined.
+
+    Raises:
+        RuntimeError: The archive resolves to the filesystem root.
+        OSError: The archive or an entry could not be examined, or the
+            mount state of an entry could not be determined.
+    """
+    root = _clean_root(data_dir)
+    with os.scandir(root) as entries:
+        names = sorted(entry.name for entry in entries)
+    return [name for name in names if _is_invalid_date_directory(root, name)]
+
+
+def remove_invalid_date_directory(data_dir: str, name: str) -> None:
+    """
+    Remove one whole directory with an invalid date name.
+
+    name must be a single directory name, neither empty nor '.' or
+    '..', with no '/' or NUL in it. It is used as given, never
+    normalized. Its eligibility and mount state are examined again,
+    as prunable_invalid_dates() examines them, just before removal.
+    shutil.rmtree() removes a link inside the directory as a link,
+    without following it. A failure partway through can leave the
+    directory partly removed. Nothing is restored or retried.
+
+    Raises:
+        RuntimeError: The archive resolves to the filesystem root, name
+            is not a single directory name, or it no longer names a
+            removable directory.
+        OSError: The directory or its mount state could not be
+            examined, or the directory could not be removed.
+    """
+    root = _clean_root(data_dir)
+    if (name in ("", os.curdir, os.pardir) or os.sep in name
+            or "\x00" in name):
+        raise RuntimeError(
+            "{0} is not a single directory name in {1}; nothing was "
+            "removed".format(name, root))
+    if not _is_invalid_date_directory(root, name):
+        raise RuntimeError(
+            "{0} no longer names an invalid date directory in {1}; it was "
+            "not removed".format(name, root))
+    shutil.rmtree(os.path.join(root, name))
 
 
 def summary_image_path(data_dir: str, date: str) -> Optional[str]:

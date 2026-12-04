@@ -28,6 +28,9 @@
 #  artifact only the previous report had, and a publication failure
 #  that cannot be rolled back is reported rather than swallowed.
 #
+#  The storage cases also cover the selection and removal of invalid
+#  date directories without reading report.json.
+#
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
 #  License: The GPL version 3, or LGPL version 3 (Dual License).
@@ -100,12 +103,19 @@
 #    - Keep load_report() reading a missing, non-regular, corrupt,
 #      dangling, looping or unstattable report.json as no report, and a
 #      regular or linked one as before.
+#    - Select only safe non-date directories, refuse unsafe basenames and
+#      the filesystem root, and recheck eligibility and mounts before
+#      removal.
+#    - Refuse unresolved archive paths and bind-mounted roots, and
+#      preserve filesystem path resolution for clean.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - Standard library only
 #
 #  Version History:
+#  v1.7 2026-12-04
+#       Cover invalid date directory selection and removal safety.
 #  v1.6 2026-12-03
 #       Cover stored UTC collection windows and pruning with mount boundaries.
 #  v1.5 2026-11-11
@@ -1279,6 +1289,282 @@ class PruneStorageTest(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(OSError):
                     storage.prunable_dates(path, self.TODAY, 90)
+
+    def directories(self, *names):
+        """ Create real directories directly under the archive. """
+        for name in names:
+            os.makedirs(os.path.join(self.data, name))
+
+    def test_invalid_date_directory_selection(self):
+        invalid = ("2026-02-29", "2026-02-31", "2026-13-01", "2026-9-1",
+                   "0000-01-01", "20261204", "unknown", "backup", "work",
+                   "\uff12\uff10\uff12\uff16-\uff11\uff12-\uff10\uff14")
+        self.directories(*invalid)
+        self.store("2026-12-04")
+        os.makedirs(os.path.join(self.data, "2026-09-01"))
+        # Neither the mtime nor report.json decides.
+        os.utime(os.path.join(self.data, "unknown"), (0, 0))
+        with open(os.path.join(self.data, "backup", REPORT_FILENAME), "w",
+                  encoding="utf-8") as handle:
+            handle.write("{")
+        self.store("2026-01-01")
+        os.rename(os.path.join(self.data, "2026-01-01"),
+                  os.path.join(self.data, "work-copy"))
+        expected = sorted(invalid + ("work-copy",))
+
+        self.assertEqual(expected, storage.prunable_invalid_dates(self.data))
+        self.assertEqual(expected, storage.prunable_invalid_dates(self.data))
+        for name in expected:
+            self.assertTrue(os.path.isdir(os.path.join(self.data, name)))
+
+    def test_invalid_date_removal_rechecks_eligibility(self):
+        names = ("gone", "now-a-file", "now-a-link", "now-mounted")
+        self.directories(*names)
+        self.assertEqual(sorted(names),
+                         storage.prunable_invalid_dates(self.data))
+        os.rmdir(os.path.join(self.data, "gone"))
+        os.rmdir(os.path.join(self.data, "now-a-file"))
+        with open(os.path.join(self.data, "now-a-file"), "wb") as handle:
+            handle.write(b"file")
+        os.rmdir(os.path.join(self.data, "now-a-link"))
+        os.symlink(self.outside, os.path.join(self.data, "now-a-link"))
+        mounted = os.path.join(os.path.realpath(self.data), "now-mounted")
+
+        with self.mount_table(mounted), \
+                mock.patch.object(storage.shutil, "rmtree") as rmtree:
+            for name in names:
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(RuntimeError, name):
+                        storage.remove_invalid_date_directory(self.data, name)
+            rmtree.assert_not_called()
+
+        real_lstat = os.lstat
+
+        def failing_lstat(path, *args, **kwargs):
+            if os.path.basename(os.fspath(path)) == "now-mounted":
+                raise OSError(errno.EIO, "Input/output error")
+            return real_lstat(path, *args, **kwargs)
+
+        for label, failure in (
+                ("mountinfo", self.mountinfo_file(
+                    OSError(errno.EIO, "Input/output error"))),
+                ("lstat", mock.patch.object(storage.os, "lstat",
+                                            side_effect=failing_lstat))):
+            with self.subTest(failure=label), failure, \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaisesRegex(OSError, "Input/output error"):
+                    storage.remove_invalid_date_directory(self.data,
+                                                          "now-mounted")
+                rmtree.assert_not_called()
+
+        self.assertTrue(os.path.isdir(mounted))
+        self.assertTrue(os.path.isfile(os.path.join(self.data, "now-a-file")))
+        self.assertTrue(os.path.islink(os.path.join(self.data, "now-a-link")))
+        with open(self.sentinel, "rb") as handle:
+            self.assertEqual(b"keep", handle.read())
+
+    def test_invalid_date_removal_rejects_unsafe_names(self):
+        self.directories("a", "a/b", "2026-12-04", ".ai-digest-staging-x",
+                         ".ai-digest-backup-x")
+        before = sorted(os.walk(self.temp.name))
+        for name in ("", ".", "..", self.outside, "../outside", "a/b",
+                     "a\x00b", "2026-12-04", ".ai-digest-staging-x",
+                     ".ai-digest-backup-x"):
+            with self.subTest(name=name), \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaises(RuntimeError):
+                    storage.remove_invalid_date_directory(self.data, name)
+                rmtree.assert_not_called()
+        self.assertEqual(before, sorted(os.walk(self.temp.name)))
+        with open(self.sentinel, "rb") as handle:
+            self.assertEqual(b"keep", handle.read())
+
+    def test_clean_refuses_filesystem_root(self):
+        alias = os.path.join(self.temp.name, "alias")
+        real_realpath = os.path.realpath
+
+        def to_root(path, *args, **kwargs):
+            if path == alias:
+                return "/"
+            return real_realpath(path, *args, **kwargs)
+
+        for data_dir in ("/", alias):
+            with self.subTest(data_dir=data_dir), \
+                    mock.patch.object(storage.os.path, "realpath",
+                                      side_effect=to_root), \
+                    mock.patch.object(storage.os, "scandir") as scandir, \
+                    mock.patch.object(storage.os, "lstat") as lstat, \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaisesRegex(RuntimeError, "filesystem root"):
+                    storage.prunable_invalid_dates(data_dir)
+                with self.assertRaisesRegex(RuntimeError, "filesystem root"):
+                    storage.remove_invalid_date_directory(data_dir, "unknown")
+                scandir.assert_not_called()
+                lstat.assert_not_called()
+                rmtree.assert_not_called()
+
+    def test_clean_refuses_root_identity(self):
+        self.directories("unknown", "2026-12-04")
+        real_stat = os.stat
+        root_stat = real_stat("/")
+        before = sorted(os.walk(self.temp.name))
+
+        def root_identity(path, *args, **kwargs):
+            if path == self.data:
+                return root_stat
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(storage.os, "stat",
+                               side_effect=root_identity), \
+                mock.patch.object(storage.os, "scandir") as scandir, \
+                mock.patch.object(storage.shutil, "rmtree") as rmtree:
+            with self.assertRaisesRegex(RuntimeError, "filesystem root"):
+                storage.prunable_invalid_dates(self.data)
+            with self.assertRaisesRegex(RuntimeError, "filesystem root"):
+                storage.remove_invalid_date_directory(self.data, "unknown")
+            scandir.assert_not_called()
+            rmtree.assert_not_called()
+
+        for target in (self.data, "/"):
+            for code in (errno.EACCES, errno.EIO):
+                failure = OSError(code, os.strerror(code), target)
+
+                def failing_stat(path, *args, **kwargs):
+                    if path == target:
+                        raise failure
+                    return real_stat(path, *args, **kwargs)
+
+                with self.subTest(target=target, code=code), \
+                        mock.patch.object(storage.os, "stat",
+                                          side_effect=failing_stat), \
+                        mock.patch.object(storage.os, "scandir") as scandir, \
+                        mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                    with self.assertRaises(OSError) as selected:
+                        storage.prunable_invalid_dates(self.data)
+                    with self.assertRaises(OSError) as removed:
+                        storage.remove_invalid_date_directory(self.data,
+                                                              "unknown")
+                    self.assertIs(failure, selected.exception)
+                    self.assertIs(failure, removed.exception)
+                    scandir.assert_not_called()
+                    rmtree.assert_not_called()
+
+        for device, inode in ((root_stat.st_dev, root_stat.st_ino + 1),
+                              (root_stat.st_dev + 1, root_stat.st_ino)):
+            fields = list(root_stat)
+            fields[1], fields[2] = inode, device
+            archive_stat = os.stat_result(fields)
+
+            def distinct_identity(path, *args, **kwargs):
+                if path == self.data:
+                    return archive_stat
+                return real_stat(path, *args, **kwargs)
+
+            with self.subTest(device=device, inode=inode), \
+                    mock.patch.object(storage.os, "stat",
+                                      side_effect=distinct_identity), \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                self.assertEqual(["unknown"],
+                                 storage.prunable_invalid_dates(self.data))
+                storage.remove_invalid_date_directory(self.data, "unknown")
+                rmtree.assert_called_once_with(
+                    os.path.join(os.path.realpath(self.data), "unknown"))
+        self.assertEqual(before, sorted(os.walk(self.temp.name)))
+        self.assertEqual(b"keep", Path(self.sentinel).read_bytes())
+
+    def test_clean_refuses_root_identity_on_recheck(self):
+        self.directories("unknown")
+        candidate = Path(self.data) / "unknown" / "file.txt"
+        candidate.write_bytes(b"candidate")
+        real_stat = os.stat
+        root_stat = real_stat("/")
+        use_root_identity = False
+
+        def changing_identity(path, *args, **kwargs):
+            if path == self.data and use_root_identity:
+                return root_stat
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(storage.os, "stat",
+                               side_effect=changing_identity), \
+                mock.patch.object(storage.shutil, "rmtree") as rmtree:
+            self.assertEqual(["unknown"],
+                             storage.prunable_invalid_dates(self.data))
+            use_root_identity = True
+            with self.assertRaisesRegex(RuntimeError, "filesystem root"):
+                storage.remove_invalid_date_directory(self.data, "unknown")
+            rmtree.assert_not_called()
+        self.assertEqual(b"candidate", candidate.read_bytes())
+        self.assertEqual(b"keep", Path(self.sentinel).read_bytes())
+
+    def test_clean_refuses_unresolved_archive_components(self):
+        self.directories("unknown")
+        candidate = Path(self.data) / "unknown" / "file.txt"
+        candidate.write_bytes(b"candidate")
+        file_path = Path(self.temp.name) / "file"
+        file_path.write_bytes(b"not a directory")
+        dangling = Path(self.temp.name) / "dangling"
+        dangling.symlink_to(Path(self.temp.name) / "missing")
+        loop = Path(self.temp.name) / "loop"
+        loop.symlink_to(loop)
+        paths = [os.path.join(self.temp.name, name, "..", "data")
+                 for name in ("missing", "file", "dangling", "loop")]
+        paths.extend([str(file_path),
+                      os.path.join(self.temp.name, "bad\x00path", "..", "data")])
+        before = sorted(os.walk(self.temp.name))
+
+        for path in paths:
+            error = RuntimeError if "\x00" in path else OSError
+            with self.subTest(path=path), \
+                    mock.patch.object(storage.os, "scandir") as scandir, \
+                    mock.patch.object(storage.shutil, "rmtree") as rmtree:
+                with self.assertRaises(error) as selected:
+                    storage.prunable_invalid_dates(path)
+                with self.assertRaises(error) as removed:
+                    storage.remove_invalid_date_directory(path, "unknown")
+                if path == str(file_path):
+                    for caught in (selected, removed):
+                        self.assertIsInstance(caught.exception,
+                                              NotADirectoryError)
+                        self.assertEqual(errno.ENOTDIR,
+                                         caught.exception.errno)
+                scandir.assert_not_called()
+                rmtree.assert_not_called()
+            self.assertEqual(before, sorted(os.walk(self.temp.name)))
+            self.assertEqual(b"candidate", candidate.read_bytes())
+            self.assertEqual(b"not a directory", file_path.read_bytes())
+            self.assertEqual(b"keep", Path(self.sentinel).read_bytes())
+
+    def test_invalid_date_cleanup_does_not_read_report(self):
+        self.directories("no-report", "broken-report", "linked-report")
+        with open(os.path.join(self.data, "broken-report", REPORT_FILENAME),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{")
+        target = os.path.join(self.outside, REPORT_FILENAME)
+        with open(target, "wb") as handle:
+            handle.write(b"outside report")
+        os.symlink(target, os.path.join(self.data, "linked-report",
+                                        REPORT_FILENAME))
+        self.directories("2026-01-01")
+        with open(os.path.join(self.data, "2026-01-01", REPORT_FILENAME),
+                  "w", encoding="utf-8") as handle:
+            handle.write("{")
+        names = ["broken-report", "linked-report", "no-report"]
+
+        with mock.patch.object(storage, "_read_report") as read, \
+                mock.patch.object(storage, "load_report") as load:
+            self.assertEqual(names, storage.prunable_invalid_dates(self.data))
+            for name in names:
+                storage.remove_invalid_date_directory(self.data, name)
+            read.assert_not_called()
+            load.assert_not_called()
+
+        self.assertEqual(["2026-01-01"], sorted(os.listdir(self.data)))
+        with open(os.path.join(self.data, "2026-01-01", REPORT_FILENAME),
+                  encoding="utf-8") as handle:
+            self.assertEqual("{", handle.read())
+        with open(target, "rb") as handle:
+            self.assertEqual(b"outside report", handle.read())
 
 
 if __name__ == "__main__":
