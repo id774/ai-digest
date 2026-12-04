@@ -54,8 +54,9 @@
 #      untouched. On a publication failure it rolls the stored report
 #      back. On success it keeps the authoritative report.json and topic
 #      assets while replacing the derived artifacts.
-#    - All publication paths require style.css; missing, non-regular or
-#      inaccessible stylesheets fail without changing stored reports.
+#    - Require style.css on every publication path. Missing, non-regular
+#      or inaccessible stylesheets cause failure without changing stored
+#      reports.
 #    - 'run' with no --date files the report under the host's local
 #      calendar date, not UTC's, when the two disagree.
 #    - 'run' with a past --date, through both real collectors over a
@@ -561,7 +562,8 @@ class PastDateRunTest(unittest.TestCase):
 
                 self.assertEqual(0, code)
                 self.assertIn("WARNING ai_digest.cli", log.replace(":", " "))
-                self.assertIn("continuing with 3 of 6 sources; 3 failed", log)
+                self.assertIn("continuing with 3 of 6 sources. A total of 3 "
+                              "failed", log)
                 self.assertEqual({"https://news.test/window-early",
                                   "https://news.test/window-noon"},
                                  self.cited(data_dir))

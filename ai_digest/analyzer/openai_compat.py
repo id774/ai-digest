@@ -136,7 +136,7 @@ def _build_client(api_key: str, base_url: Optional[str],
     if not (base_url or "").strip():
         raise RuntimeError(
             "SUMMARIZER_BASE_URL is required by "
-            "SUMMARIZER_BACKEND=openai-compatible; the OpenAI SDK's own "
+            "SUMMARIZER_BACKEND=openai-compatible. The OpenAI SDK's own "
             "default endpoint is not used in its place."
         )
 
@@ -172,8 +172,8 @@ def _extract_arguments(response: Any) -> Dict[str, Any]:
         if finish_reason == "length":
             raise RuntimeError(
                 "Model hit the token limit while writing the build_report "
-                "arguments, so the report is truncated; lower MAX_TOPICS "
-                "or raise MAX_OUTPUT_TOKENS."
+                "arguments, so the report is truncated. Lower MAX_TOPICS or "
+                "raise MAX_OUTPUT_TOKENS."
             )
         raw = getattr(function, "arguments", "") or ""
         try:
@@ -191,7 +191,8 @@ def _extract_arguments(response: Any) -> Dict[str, Any]:
         return arguments
 
     raise RuntimeError(
-        "Model returned no build_report tool call; finish_reason={0}.".format(
+        "Model returned no build_report tool call. The finish_reason "
+        "is {0}.".format(
             finish_reason
         )
     )

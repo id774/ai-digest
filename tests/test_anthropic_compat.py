@@ -313,7 +313,8 @@ class ResponseParsingTest(unittest.TestCase):
             [types.SimpleNamespace(type="text", text="Sorry.")], "end_turn")
 
         with self.assertRaisesRegex(
-                RuntimeError, "stop_reason=end_turn, content_types=text"):
+                RuntimeError, "The stop_reason is end_turn, and "
+                r"content_types is text\."):
             summarizer._extract_tool_input(message)
 
 

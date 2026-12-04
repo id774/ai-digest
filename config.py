@@ -461,17 +461,18 @@ def _env_int(env: Dict[str, str], name: str, default: int,
         value = int(stripped)
     except ValueError:
         raise RuntimeError(
-            "{0} is '{1}'; expected a whole number.".format(name, stripped))
+            "{0} is '{1}'. It must be a whole number.".format(name, stripped))
     if value < minimum:
         raise RuntimeError(
-            "{0} is {1}; expected {2} or more.".format(name, value, minimum))
+            "{0} is {1}. It must be {2} or more.".format(name, value, minimum))
     if maximum is not None and value > maximum:
         if maximum_reason is not None:
             raise RuntimeError(
-                "{0} is above {1}; expected {1} or less, because {2}.".format(
+                "{0} is above {1}. It must be {1} or less, because "
+                "{2}.".format(
                     name, maximum, maximum_reason))
         raise RuntimeError(
-            "{0} is {1}; expected {2} or less.".format(name, value, maximum))
+            "{0} is {1}. It must be {2} or less.".format(name, value, maximum))
     return value
 
 
@@ -549,7 +550,7 @@ def resolve_font_path(explicit: Optional[str]) -> Optional[str]:
         return detect_font_path()
     if not is_usable_font_path(explicit):
         raise RuntimeError(
-            "AI_DIGEST_FONT_PATH is '{0}'; expected a font file Pillow "
+            "AI_DIGEST_FONT_PATH is '{0}'. It must name a font file Pillow "
             "can load.".format(explicit))
     return explicit
 
@@ -611,14 +612,14 @@ class Config:
         if self.summarizer_backend in LEGACY_BACKENDS:
             raise RuntimeError(
                 "SUMMARIZER_BACKEND is '{0}', which named a vendor rather "
-                "than a wire protocol; use '{1}'.".format(
+                "than a wire protocol. Use '{1}'.".format(
                     self.summarizer_backend,
                     LEGACY_BACKENDS[self.summarizer_backend],
                 )
             )
         if self.summarizer_backend not in SUMMARIZER_BACKENDS:
             raise RuntimeError(
-                "SUMMARIZER_BACKEND is '{0}'; expected one of: {1}.".format(
+                "SUMMARIZER_BACKEND is '{0}'. It must be one of {1}.".format(
                     self.summarizer_backend, ", ".join(SUMMARIZER_BACKENDS)
                 )
             )
@@ -683,8 +684,8 @@ class Config:
         if self.summarizer_backend == "openai-compatible" and not base_url:
             raise RuntimeError(
                 "SUMMARIZER_BASE_URL is required by "
-                "SUMMARIZER_BACKEND=openai-compatible; the OpenAI SDK's "
-                "own default endpoint is not used in its place."
+                "SUMMARIZER_BACKEND=openai-compatible. The OpenAI SDK's own "
+                "default endpoint is not used in its place."
             )
         if base_url and not is_https_url(base_url):
             raise RuntimeError(
@@ -705,7 +706,7 @@ class Config:
         """
         if self.summarizer_max_retries < 0:
             raise RuntimeError(
-                "SUMMARIZER_MAX_RETRIES is {0}; expected zero or "
+                "SUMMARIZER_MAX_RETRIES is {0}. It must be zero or "
                 "more.".format(self.summarizer_max_retries)
             )
 
@@ -720,7 +721,7 @@ class Config:
         """
         if self.summarizer_thinking_mode not in SUMMARIZER_THINKING_MODES:
             raise RuntimeError(
-                "SUMMARIZER_THINKING_MODE is '{0}'; expected one of: "
+                "SUMMARIZER_THINKING_MODE is '{0}'. It must be one of "
                 "{1}.".format(
                     self.summarizer_thinking_mode,
                     ", ".join(SUMMARIZER_THINKING_MODES),
@@ -729,8 +730,8 @@ class Config:
         if (self.summarizer_tool_choice_mode
                 not in SUMMARIZER_TOOL_CHOICE_MODES):
             raise RuntimeError(
-                "SUMMARIZER_TOOL_CHOICE_MODE is '{0}'; expected one of: "
-                "{1}.".format(
+                "SUMMARIZER_TOOL_CHOICE_MODE is '{0}'. It must be one "
+                "of {1}.".format(
                     self.summarizer_tool_choice_mode,
                     ", ".join(SUMMARIZER_TOOL_CHOICE_MODES),
                 )
@@ -738,7 +739,7 @@ class Config:
         if (self.summarizer_text_json_fallback
                 not in SUMMARIZER_TEXT_JSON_FALLBACK_MODES):
             raise RuntimeError(
-                "SUMMARIZER_TEXT_JSON_FALLBACK is '{0}'; expected one of: "
+                "SUMMARIZER_TEXT_JSON_FALLBACK is '{0}'. It must be one of "
                 "{1}.".format(
                     self.summarizer_text_json_fallback,
                     ", ".join(SUMMARIZER_TEXT_JSON_FALLBACK_MODES),
@@ -756,7 +757,8 @@ class Config:
         """
         if self.max_output_tokens < 1:
             raise RuntimeError(
-                "MAX_OUTPUT_TOKENS is {0}; expected a positive number.".format(
+                "MAX_OUTPUT_TOKENS is {0}. It must be a positive "
+                "number.".format(
                     self.max_output_tokens
                 )
             )
@@ -771,8 +773,8 @@ class Config:
         """
         if self.summarizer_timeout < 1:
             raise RuntimeError(
-                "SUMMARIZER_TIMEOUT is {0}; expected a positive number "
-                "of seconds.".format(self.summarizer_timeout)
+                "SUMMARIZER_TIMEOUT is {0}. It must be a positive number of "
+                "seconds.".format(self.summarizer_timeout)
             )
 
     def validate_news_feed_urls(self) -> None:
@@ -792,8 +794,8 @@ class Config:
         maximum = max_lookback_hours(end)
         if self.lookback_hours > maximum:
             raise RuntimeError(
-                "LOOKBACK_HOURS is above {0}; expected {0} or less, "
-                "because {1}.".format(maximum, LOOKBACK_HOURS_RANGE))
+                "LOOKBACK_HOURS is above {0}. It must be {0} or less, because "
+                "{1}.".format(maximum, LOOKBACK_HOURS_RANGE))
 
 
 def _refuse_legacy_variables(env: Dict[str, str]) -> None:
@@ -812,7 +814,7 @@ def _refuse_legacy_variables(env: Dict[str, str]) -> None:
     for name in sorted(LEGACY_VARIABLES):
         if name in os.environ or name in env:
             raise RuntimeError(
-                "{0} is no longer read by ai-digest; use {1}.".format(
+                "{0} is no longer read by ai-digest. Use {1}.".format(
                     name, LEGACY_VARIABLES[name]
                 )
             )

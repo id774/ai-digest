@@ -72,8 +72,8 @@ def load_font(font_path: Optional[str], size: int) -> ImageFont.ImageFont:
             logger.warning("cannot load font %s: %s", font_path, error)
     if not _font_warning_emitted:
         logger.warning(
-            "no CJK font available; Japanese text will not render. "
-            "Install fonts-noto-cjk or set AI_DIGEST_FONT_PATH."
+            "no CJK font available. Japanese text will not render. Install "
+            "fonts-noto-cjk or set AI_DIGEST_FONT_PATH."
         )
         _font_warning_emitted = True
     return ImageFont.load_default()

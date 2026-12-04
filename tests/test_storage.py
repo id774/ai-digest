@@ -1302,7 +1302,7 @@ class PruneStorageTest(unittest.TestCase):
         self.directories(*invalid)
         self.store("2026-12-04")
         os.makedirs(os.path.join(self.data, "2026-09-01"))
-        # Neither the mtime nor report.json decides.
+        # Verify selection independently of mtime and report.json.
         os.utime(os.path.join(self.data, "unknown"), (0, 0))
         with open(os.path.join(self.data, "backup", REPORT_FILENAME), "w",
                   encoding="utf-8") as handle:

@@ -209,7 +209,7 @@ class SummarizerBackendTest(unittest.TestCase):
     def test_rejects_a_value_carrying_a_trailing_comment(self):
         loaded = self.load({"SUMMARIZER_BACKEND": "plain # offline"})
 
-        with self.assertRaisesRegex(RuntimeError, "expected one of"):
+        with self.assertRaisesRegex(RuntimeError, "It must be one of"):
             loaded.validate_summarizer_backend()
 
     def test_require_api_key_is_gone(self):
@@ -711,7 +711,7 @@ class LookbackWindowTest(unittest.TestCase):
         config.Config(lookback_hours=63).validate_lookback_window(end)
         with self.assertRaisesRegex(
                 RuntimeError,
-                "LOOKBACK_HOURS is above 63; expected 63 or less, because "
+                "LOOKBACK_HOURS is above 63. It must be 63 or less, because "
                 "the window must not extend before the earliest "
                 "representable UTC datetime"):
             config.Config(lookback_hours=64).validate_lookback_window(end)

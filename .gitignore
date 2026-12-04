@@ -1,4 +1,4 @@
-# Generated reports; only the directory itself is tracked.
+# Ignore generated reports and track only the directory placeholder.
 data/reports/*
 !data/reports/.gitkeep
 

@@ -344,9 +344,9 @@ EOF
 **Back up `DATA_DIR`.** It is the archive, and nothing else holds it: a report
 is not reproducible after the fact, because the feeds have moved on and the
 model would answer differently. Collecting a past date again, described under
-[When a run fails](#when-a-run-fails), writes a new report for that day; it
-does not bring the earlier one back, and it replaces it once it succeeds. It is
-plain files, so any file level backup serves:
+[When a run fails](#when-a-run-fails), writes a new report for that day.
+It does not bring the earlier one back, and it replaces it once it succeeds.
+It is plain files, so any file level backup serves:
 
 ```sh
 sudo -u ai-digest tar czf /var/backups/ai-digest-$(date +%F).tar.gz \
