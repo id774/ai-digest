@@ -337,7 +337,7 @@ def _extract_tool_input(message: Any,
     if text_json_fallback and stop_reason != "max_tokens":
         payload = _text_json_report(message)
         if payload is not None:
-            logger.warning("no tool call. The report was read from a text "
+            logger.warning("No tool call was found. The report was read from a text "
                            "block because "
                            "SUMMARIZER_TEXT_JSON_FALLBACK=enabled.")
             return payload
@@ -449,10 +449,10 @@ def _build_client(api_key: Optional[str], auth_token: Optional[str],
     """
     Build a client for Anthropic or an Anthropic-compatible API.
 
-    max_retries is passed through when given. Setting it to 0 makes a
-    run spend exactly one request, which is what comparing two endpoint
-    settings needs: the SDK otherwise retries some errors on its own
-    and two runs are no longer one request each.
+    max_retries is passed through when given. Setting it to 0 allows a
+    single request attempt per run, as needed when comparing two endpoint
+    settings. Otherwise, the SDK retries some errors on its own, so two
+    runs may require more than one request each.
 
     timeout is passed to the SDK as the HTTP timeout setting for each
     attempt. It does not enforce a wall-clock limit over a complete
@@ -559,8 +559,8 @@ def summarize(entries: List[Entry], api_key: Optional[str], model: str,
             and disables parallel tool use.
         text_json_fallback: Accept a report written as JSON text when
             no tool call came back.
-        max_retries: Retries the SDK may spend on one request. None
-            keeps the SDK default. 0 spends exactly one request.
+        max_retries: Maximum number of retries per request. None preserves
+            the SDK default. 0 allows a single request attempt.
         max_output_tokens: Tokens the model may produce in one answer.
         timeout: SDK HTTP timeout setting for each attempt, not a hard
             wall-clock limit. Retries and their delays add elapsed time.

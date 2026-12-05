@@ -188,7 +188,7 @@ class OpenAiPackagePreflightTest(unittest.TestCase):
     The optional openai package must be checked before collecting
     anything, not only when summarize() is finally reached: a run that
     cannot build the client was always going to fail, and collecting
-    first only spends a source pass on a report never produced.
+    first only collects entries for a report that will never be produced.
     """
 
     def run_with(self, package_available):

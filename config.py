@@ -11,7 +11,7 @@
 #  unchanged on a workstation, a VPS or a PaaS such as Heroku.
 #
 #  The settings that address the summarization endpoint are named after
-#  the stage that spends them, SUMMARIZER_*, and not after a vendor.
+#  the stage that uses them, SUMMARIZER_*, and not after a vendor.
 #  SUMMARIZER_BACKEND names a wire protocol rather than a company,
 #  because 'anthropic-compatible' is spoken by endpoints that have
 #  nothing to do with Anthropic, and the same key, base URL and model
@@ -80,14 +80,13 @@
 #      value is refused rather than left to the OpenAI SDK's own
 #      default endpoint.
 #  - SUMMARIZER_MODEL
-#      Model asked for on the endpoint. Defaults to a Claude Sonnet
+#      Model specified in the request. Defaults to a Claude Sonnet
 #      model on the anthropic-compatible backend. Required on the
 #      openai-compatible one, whose model names are the endpoint's own.
 #  - SUMMARIZER_MAX_RETRIES
-#      How often the SDK retries one request, on either API backend.
-#      Defaults to 2, the SDK default. Set 0 to spend exactly one
-#      request per run, which is what comparing two endpoint settings
-#      needs.
+#      Maximum number of retries the SDK may make per request, on either
+#      API backend. Defaults to 2, the SDK default. Set 0 to allow a
+#      single request attempt per run when comparing two endpoint settings.
 #  - SUMMARIZER_THINKING_MODE
 #      Read by the anthropic-compatible backend. 'default' (default)
 #      sends no thinking parameter and leaves the provider default in
@@ -108,12 +107,12 @@
 #      object but never wraps it in a tool_use block. It is off by
 #      default because prose is easy to mistake for a report.
 #  - ARXIV_CATEGORIES
-#      Comma separated arXiv categories to collect. Defaults to
+#      Comma-separated arXiv categories to collect. Defaults to
 #      cs.AI,cs.LG,cs.CL,cs.CV,cs.CR.
 #  - ARXIV_MAX_RESULTS
 #      Upper bound of arXiv entries fetched per category.
 #  - NEWS_FEED_URLS
-#      Comma separated RSS/Atom feed URLs to collect. Every non-empty
+#      Comma-separated RSS/Atom feed URLs to collect. Every non-empty
 #      item must be an absolute HTTPS URL. Blank disables news-feed
 #      collection.
 #  - LOOKBACK_HOURS
@@ -330,7 +329,7 @@ CJK_FONT_CANDIDATES = (
 
 def split_csv(value: str) -> List[str]:
     """
-    Split a comma separated setting into a clean list.
+    Split a comma-separated setting into a clean list.
 
     Shared with the command line parser, so that a list given as an
     option is read exactly like the same list given in the environment.
@@ -604,7 +603,7 @@ class Config:
 
         The batch calls this before anything else. Falling back on the
         default instead would send a run meant to stay offline through
-        an API, spending requests on a typo, so an unrecognized value
+        an API, making requests because of a typo, so an unrecognized value
         stops the run and names itself. A value this project used to
         accept is answered with the name that replaced it, because the
         generic list does not say which of the three it became.

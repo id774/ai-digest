@@ -7,8 +7,8 @@
 #  Description:
 #  This test suite covers the settings that decide which endpoint a run
 #  addresses. The backend name is checked strictly on purpose: a typo
-#  must not quietly select an API backend and spend requests on what was
-#  meant to be an offline run, and a superseded name is refused with the
+#  must not quietly select an API backend and make requests during what
+#  was meant to be an offline run, and a superseded name is refused with the
 #  value that replaced it, because a generic list of the accepted values
 #  does not say which one a vendor name became.
 #
@@ -188,7 +188,7 @@ class SummarizerBackendTest(unittest.TestCase):
 
     def test_rejects_a_misspelled_backend(self):
         # The whole point of the check: a typo must not quietly select
-        # an API backend and spend requests on an offline run.
+        # an API backend and make requests during an offline run.
         loaded = self.load({"SUMMARIZER_BACKEND": "plian"})
 
         self.assertEqual("plian", loaded.summarizer_backend)

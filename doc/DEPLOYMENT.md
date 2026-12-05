@@ -89,7 +89,7 @@ when the archive belongs on another volume:
 sudo -u ai-digest mkdir -p /opt/ai-digest/data/reports
 ```
 
-Run the offline checks, then build a report without spending an API call:
+Run the offline checks, then build a report without making an API call:
 
 ```sh
 sudo -u ai-digest .venv/bin/python cli.py --version
@@ -136,7 +136,7 @@ parse `.env` into a plain dictionary, but settings outside the viewer's scope
 are neither exported into its process environment nor stored in its Config.
 The sample systemd unit supplies `DATA_DIR` and `PORT` directly, so a batch
 credential in `.env` is not part of the viewer's effective configuration. A
-viewer that cannot reach the API cannot spend one.
+viewer that cannot reach the API cannot make a request.
 
 ## Schedule the batch
 
@@ -414,8 +414,9 @@ telling apart before reaching for a setting:
 - **`summarization failed`** — the request was made and did not produce a
   report. The `api response:` line logged next to it carries the stop reason and
   the block types, which is what decides the next setting to try.
-- **`the model returned no usable topic`** — the answer arrived and validated
-  into nothing. Read it with `--verbose`, which dumps the whole response body.
+- **`the model returned no usable topic`** — the response was received,
+  but no usable topic remained after validation. Read it with `--verbose`,
+  which dumps the whole response body.
 
 `cli.py render DATE` and `cli.py demo` never call the API, so they are the cheap
 way to test everything downstream of the summarizer while it is being sorted

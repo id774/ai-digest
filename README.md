@@ -200,8 +200,8 @@ Its URL is never printed in the override log.
 | `SUMMARIZER_API_KEY` | none | API key of the endpoint. Mutually exclusive with `SUMMARIZER_AUTH_TOKEN`. |
 | `SUMMARIZER_AUTH_TOKEN` | none | Bearer token of the endpoint. Mutually exclusive with `SUMMARIZER_API_KEY`. |
 | `SUMMARIZER_BASE_URL` | none | Base URL of the endpoint. Optional on `anthropic-compatible`, where empty means Anthropic itself. Required on `openai-compatible`, whose base URL must include the version path. An explicit value must be HTTPS, have a usable host and a valid port when present, and must not contain URL credentials (userinfo). Invalid values are rejected before collection without quoting the URL. Use `SUMMARIZER_API_KEY` or `SUMMARIZER_AUTH_TOKEN` for credentials. |
-| `SUMMARIZER_MODEL` | `claude-sonnet-4-5` on `anthropic-compatible` | Model asked for on the endpoint. Required by `SUMMARIZER_BACKEND=openai-compatible`, whose model names are the endpoint's own. |
-| `SUMMARIZER_MAX_RETRIES` | `2` | Retries the SDK may spend on one request, on either API backend. `0` spends exactly one request per run. |
+| `SUMMARIZER_MODEL` | `claude-sonnet-4-5` on `anthropic-compatible` | Model specified in the request. Required by `SUMMARIZER_BACKEND=openai-compatible`, whose model names are the endpoint's own. |
+| `SUMMARIZER_MAX_RETRIES` | `2` | Maximum number of retries the SDK may make per request, on either API backend. A value of `0` allows a single request attempt per run. |
 | `SUMMARIZER_THINKING_MODE` | `default` | Read by `anthropic-compatible`. `default` sends no thinking parameter and keeps the provider default. `disabled` sends `thinking.type=disabled`, for a model that would otherwise think until the output budget is gone. |
 | `SUMMARIZER_TOOL_CHOICE_MODE` | `forced` | Read by `anthropic-compatible`. `forced` names `build_report` in `tool_choice`. `any` demands a tool without naming one. `auto` lets the model choose the tool and disables parallel tool use. |
 | `SUMMARIZER_TEXT_JSON_FALLBACK` | `disabled` | Read by `anthropic-compatible`. `enabled` also accepts a report written as JSON text when no tool call came back. See [When the endpoint returns no tool call](#when-the-endpoint-returns-no-tool-call). |
@@ -614,7 +614,7 @@ kept.
 `--date` and `render`'s `DATE` argument must name a real calendar date, not
 merely a `YYYY-MM-DD`-shaped string: `--date 2026-02-31` is refused by the
 parser with exit status `2`, before anything is collected or an API request is
-spent. Only the ASCII digits `0` to `9` are accepted, so a date written with
+made. Only the ASCII digits `0` to `9` are accepted, so a date written with
 full width digits is refused as well. `run --date` also refuses a date after
 today on the host's calendar the same way, since that day has not happened
 yet. `demo --date` and `render DATE` accept any real date.
@@ -862,7 +862,7 @@ depends on a run having succeeded.
 |---|---|
 | `0` | The command completed. `--help` and `--version` also end here |
 | `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a setting holds a value no backend can serve, or `prune` or `clean` could not read the archive or remove a directory |
-| `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was spent |
+| `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was made |
 
 `deploy/ai-digest.cron` redirects both stdout and stderr into
 `/var/log/ai-digest/run.log`, which turns these into the only monitoring the
@@ -876,7 +876,7 @@ Every failure names its cause at `ERROR` level and ends the run:
 
 | Log line | Usually means |
 |---|---|
-| `SUMMARIZER_BACKEND is 'X'. It must be one of ...` | A typo in a setting. The run stops before collecting, so no request is spent on it |
+| `SUMMARIZER_BACKEND is 'X'. It must be one of ...` | A typo in a setting. The run stops before collecting, so no request is made |
 | `SUMMARIZER_BACKEND is 'claude', which named a vendor ...` | A value from before the rename. The message names its replacement, see [Renamed settings](#renamed-settings) |
 | `ANTHROPIC_API_KEY is no longer read by ai-digest. Use SUMMARIZER_API_KEY.` | A setting from before the rename is still exported. See [Renamed settings](#renamed-settings) |
 | `MAX_OUTPUT_TOKENS is 0. It must be a positive number.` | Same, for the output budget. `SUMMARIZER_TIMEOUT` is refused the same way |
@@ -885,7 +885,7 @@ Every failure names its cause at `ERROR` level and ends the run:
 | `summarization failed: ...` | The request was made and produced no report. The `api response:` line logged beside it says what came back |
 | `Model returned no build_report tool call` | The endpoint answered without calling the tool. See [When the endpoint returns no tool call](#when-the-endpoint-returns-no-tool-call) |
 | `... so the report is truncated. Lower MAX_TOPICS or raise MAX_OUTPUT_TOKENS.` | The answer was cut off mid-object. A truncated report is refused rather than published in part |
-| `the model returned no usable topic` | The answer arrived and validated into nothing. `--verbose` dumps the whole response body |
+| `the model returned no usable topic` | The response was received, but no usable topic remained after validation. `--verbose` dumps the whole response body |
 | `no stored report for DATE` | `render` was given a date the archive does not hold |
 
 A degraded source produces a `WARNING`, not a failed run. An unreachable feed,

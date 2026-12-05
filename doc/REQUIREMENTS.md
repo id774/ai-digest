@@ -474,8 +474,7 @@ three: **plain**, **anthropic-compatible** and **openai-compatible**.
   before anything is collected too.** The openai-compatible backend needs
   a package that is not installed by default. Its absence must fail the
   run immediately, the same as a missing credential or an invalid setting,
-  not only once summarization is finally reached after a collection pass
-  already spent.
+  not only when summarization begins after collection has already finished.
 
 **Settings are read strictly**: an unknown value stops the run before anything
 is collected, rather than being read as the default, because a typo must not

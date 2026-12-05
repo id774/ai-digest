@@ -1236,13 +1236,13 @@ def add_collection_options(parser: argparse.ArgumentParser) -> None:
                              "counted back from its end (LOOKBACK_HOURS), "
                              "within the representable UTC datetime range")
     parser.add_argument("--arxiv-categories", type=split_csv,
-                        help="comma separated arXiv categories "
+                        help="comma-separated arXiv categories "
                              "(ARXIV_CATEGORIES)")
     parser.add_argument("--arxiv-max-results", type=positive_int,
                         help="entries fetched per arXiv category "
                              "(ARXIV_MAX_RESULTS)")
     parser.add_argument("--news-feed-urls", type=news_feed_urls_option,
-                        help="comma separated HTTPS RSS or Atom feeds "
+                        help="comma-separated HTTPS RSS or Atom feeds "
                              "(NEWS_FEED_URLS)")
     parser.add_argument("--http-timeout", type=positive_int,
                         help="timeout of every request, in seconds "
@@ -1258,14 +1258,14 @@ def add_summarizer_options(parser: argparse.ArgumentParser) -> None:
                         choices=SUMMARIZER_BACKENDS,
                         help="summarizer to use (SUMMARIZER_BACKEND)")
     parser.add_argument("--summarizer-model",
-                        help="model asked for on the endpoint "
+                        help="model specified in the request "
                              "(SUMMARIZER_MODEL)")
     parser.add_argument("--summarizer-base-url",
                         help="base URL of the endpoint. The openai-compatible "
                              "backend requires this URL with the version path "
                              "(SUMMARIZER_BASE_URL).")
     parser.add_argument("--summarizer-max-retries", type=non_negative_int,
-                        help="retries the SDK may spend on one request "
+                        help="maximum number of retries per request "
                              "(SUMMARIZER_MAX_RETRIES)")
     parser.add_argument("--summarizer-thinking-mode", type=token_option,
                         choices=SUMMARIZER_THINKING_MODES,
@@ -1274,7 +1274,7 @@ def add_summarizer_options(parser: argparse.ArgumentParser) -> None:
                              "(SUMMARIZER_THINKING_MODE)")
     parser.add_argument("--summarizer-tool-choice-mode", type=token_option,
                         choices=SUMMARIZER_TOOL_CHOICE_MODES,
-                        help="how the tool is demanded "
+                        help="how tool use is requested "
                              "(SUMMARIZER_TOOL_CHOICE_MODE)")
     parser.add_argument("--summarizer-text-json-fallback", type=token_option,
                         choices=SUMMARIZER_TEXT_JSON_FALLBACK_MODES,
@@ -1308,7 +1308,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                                  "collects the LOOKBACK_HOURS before the "
                                  "midnight after it.")
     run_parser.add_argument("--no-images", action="store_true",
-                            help="never scrape, generate every card")
+                            help="generate every card without scraping")
     add_topics_option(run_parser)
     add_collection_options(run_parser)
     add_summarizer_options(run_parser)
@@ -1317,7 +1317,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     run_parser.set_defaults(handler=command_run, loader=load_run_config)
 
     demo_parser = subparsers.add_parser(
-        "demo", help="build the bundled sample report, no API key needed")
+        "demo", help="build the bundled sample report without an API key")
     demo_parser.add_argument("--date", type=report_date,
                              help="report date, YYYY-MM-DD")
     demo_parser.add_argument("--input", help="sample JSON to use instead "
