@@ -14,8 +14,8 @@
 #
 #  A timeout that is not positive, or that cannot be read as a number,
 #  is a configuration error raised while loading the setting, rather
-#  than being refused by the SDK only after the whole collection has
-#  been spent, or silently replaced by the default.
+#  than being refused by the SDK only after collection has finished,
+#  or silently replaced by the default.
 #
 #  The last configuration case keeps the setting apart from HTTP_TIMEOUT
 #  on purpose. The two measure different things: a feed answers in
@@ -101,7 +101,7 @@ class ConfigurationTest(unittest.TestCase):
 
     def test_rejects_zero(self):
         # A timeout of zero would be refused by the SDK only after the
-        # whole collection has been spent, or fall back on a default
+        # entire collection phase has finished, or fall back on a default
         # measured in minutes.
         with self.assertRaisesRegex(RuntimeError, "SUMMARIZER_TIMEOUT"):
             self.load({"SUMMARIZER_TIMEOUT": "0"})

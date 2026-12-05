@@ -220,7 +220,7 @@ def _fetch_category(category: str, max_results: int, timeout: int,
     parsed = feedparser.parse(content)
     if not parsed.entries and getattr(parsed, "bozo", 0):
         error = getattr(parsed, "bozo_exception", "unknown parse error")
-        logger.warning("arXiv response unusable for %s: %s", category, error)
+        logger.warning("The arXiv response for %s could not be used: %s", category, error)
         return [], "unparsable response: {0}".format(error)
     return parsed.entries, ""
 

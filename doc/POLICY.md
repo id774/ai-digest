@@ -258,7 +258,7 @@ they are read strictly.
   variable it replaces, except the credentials and `PORT`. An option that is
   left out changes nothing, so an existing cron entry keeps behaving as before.
 - An option value the pipeline cannot use is refused by the parser, before
-  anything is collected and before an API call is spent.
+  anything is collected and before an API call is made.
 - Subcommands carry the verbs of the batch (`run`, `demo`, `render`, `list`).
   A new mode of operation becomes a subcommand. It does not become a flag that
   changes what an existing subcommand means.

@@ -6,7 +6,7 @@
 #
 #  Description:
 #  This test suite covers the offline summarizer, the backend that
-#  spends no request and builds topics out of the collected entries
+#  makes no requests and builds topics out of the collected entries
 #  themselves. It pins the ordering, newest first, the topic limit, and
 #  the way a summary becomes bullets: split into sentences, capped at
 #  MAX_BULLETS, truncated at BULLET_CHARS, and falling back on the title

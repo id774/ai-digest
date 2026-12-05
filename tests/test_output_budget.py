@@ -15,8 +15,8 @@
 #
 #  A budget that is not positive, or that cannot be read as a number, is
 #  a configuration error raised while loading the setting, rather than
-#  being refused by the SDK only after a whole collection has been
-#  spent, or silently replaced by the default.
+#  being refused by the SDK only after collection has finished, or
+#  silently replaced by the default.
 #
 #  No request is made. The API clients are replaced by stubs, so the
 #  suite needs no credential and no network.

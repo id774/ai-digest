@@ -38,7 +38,7 @@ The following decisions shape everything below.
   stop it.
 - **Failure degrades where the material is optional and stops where the
   configuration is wrong.** A source, a scrape and an image each fall back. A
-  setting the code has no branch for ends the run before any work is spent.
+  setting the code has no branch for ends the run before any work is done.
 
 ## 3. Composition
 
@@ -805,7 +805,7 @@ replaced, so the log of a report says how it was produced.
 function `report_dir()` uses — and raises `ArgumentTypeError` for anything it
 refuses. An impossible explicit date therefore never reaches a handler at all:
 `parse_args()` exits `2` before `main()` loads any configuration or a single
-source is collected, which is what keeps a mistyped `--date` from spending a
+source is collected, which is what keeps a mistyped `--date` from causing a
 network request or an API call. `demo` reads its date from the bundled or a
 custom sample when `--date` is not given. That date bypasses the parser, so
 `command_demo()` checks it with the same `is_valid_date()` before staging,
@@ -849,12 +849,12 @@ it takes, and `demo`, `render` and `list` never compute either.
 1. **Validate the settings needed before collection** — that the effective
    `LOOKBACK_HOURS` fits before the end of the window, then the backend name.
    For the openai-compatible backend, whether the optional `openai`
-   package can even be imported, before spending a collection pass on a run
-   that was always going to fail building its client. Then the credential,
+   package can even be imported, before collecting entries for a run
+   that was always going to fail when building its client. Then the credential,
    model, retry budget, output budget and timeout, and for the
    anthropic-compatible backend the three protocol options, then the
    effective `NEWS_FEED_URLS` as HTTPS targets. Nothing has been collected
-   and no request spent at this point.
+   and no request has been made at this point.
 2. **Collect**, papers then news, both within the same window, merged into
    one outcome. The date, the UTC start and end and the length are logged
    once at `INFO` before the first request.
@@ -1222,7 +1222,7 @@ fails.
 |---|---|
 | `0` | the command completed. `--help` and `--version` end here too |
 | `1` | the command failed: nothing collected, no topic, a missing credential, a setting no backend can serve, or an archive `prune` or `clean` could not read or a directory it could not remove |
-| `2` | the command line was rejected by the parser. Nothing collected, no request spent |
+| `2` | the command line was rejected by the parser. Nothing was collected and no request was made |
 
 Exit 2 is the parser's, which is what makes a typo in an option cost nothing.
 Exit 1 always follows a logged error naming the cause. A schedule entry that

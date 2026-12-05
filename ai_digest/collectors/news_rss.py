@@ -196,7 +196,7 @@ def collect(feed_urls: List[str], lookback_hours: int, timeout: int = 15,
         if not parsed_feed.entries and getattr(parsed_feed, "bozo", 0):
             error = getattr(parsed_feed, "bozo_exception",
                             "unknown parse error")
-            logger.warning("feed unusable for %s: %s", url, error)
+            logger.warning("The feed for %s could not be used: %s", url, error)
             result.sources_failed += 1
             result.failures.append("{0}: unparsable feed: {1}".format(
                 url, error))

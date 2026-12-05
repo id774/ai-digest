@@ -298,7 +298,7 @@ def _fetch(url: str, timeout: int, user_agent: str,
     """
     try:
         if "@" in urlparse(url).netloc:
-            logger.info("image source with embedded credentials refused")
+            logger.info("The image source was refused because it contains embedded credentials.")
             return None
     except ValueError:
         logger.info("image source URL could not be parsed")
@@ -310,7 +310,7 @@ def _fetch(url: str, timeout: int, user_agent: str,
             response.raise_for_status()
             body = _read_capped(response, limit)
             if body is None:
-                logger.info("response larger than %d bytes, skipped: %s",
+                logger.info("The response exceeded %d bytes and was skipped: %s",
                             limit, url)
                 return None
             return body, response.url
@@ -318,7 +318,7 @@ def _fetch(url: str, timeout: int, user_agent: str,
         logger.info("refusing image source %s: %s", url, error)
         return None
     except requests.RequestException as error:
-        logger.info("image source unreachable %s: %s", url, error)
+        logger.info("The image source %s could not be reached: %s", url, error)
         return None
 
 
@@ -359,7 +359,7 @@ def _download_image(url: str, timeout: int,
         logger.info("undecodable image %s: %s", url, error)
         return None
     if width < MIN_IMAGE_SIDE or height < MIN_IMAGE_SIDE:
-        logger.info("image too small, skipped: %s", url)
+        logger.info("The image was too small and was skipped: %s", url)
         return None
     extension = {"jpeg": "jpg"}.get(image_format, image_format)
     if extension not in ("jpg", "png", "gif", "webp"):
@@ -402,11 +402,11 @@ def _join_link(base: str, link: str) -> Optional[str]:
         netloc = urlparse(joined).netloc
     except ValueError:
         # The page URL may itself carry userinfo, so it is not logged.
-        logger.info("malformed image link ignored")
+        logger.info("The malformed image link was ignored.")
         return None
     if "@" in netloc:
         # A candidate carrying userinfo is never fetched or credited.
-        logger.info("image link with embedded credentials ignored")
+        logger.info("The image link was ignored because it contains embedded credentials.")
         return None
     return joined
 
@@ -478,7 +478,7 @@ def resolve(source_url: str, timeout: int = 15,
         return None
     try:
         if "@" in urlparse(source_url).netloc:
-            logger.info("image source with embedded credentials refused")
+            logger.info("The image source was refused because it contains embedded credentials.")
             return None
     except ValueError:
         logger.info("image source URL could not be parsed")
