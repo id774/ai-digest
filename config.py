@@ -604,9 +604,10 @@ class Config:
         The batch calls this before anything else. Falling back on the
         default instead would send a run meant to stay offline through
         an API, making requests because of a typo, so an unrecognized value
-        stops the run and names itself. A value this project used to
-        accept is answered with the name that replaced it, because the
-        generic list does not say which of the three it became.
+        stops the run and is identified in the error message. For a
+        previously accepted value, the error message names its replacement
+        because the generic list does not identify which of the three
+        replaced it.
         """
         if self.summarizer_backend in LEGACY_BACKENDS:
             raise RuntimeError(

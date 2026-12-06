@@ -233,7 +233,7 @@ def summarize(entries: List[Entry], api_key: str, model: str,
 
     Raises:
         RuntimeError: The openai package is missing, base_url is
-            missing or blank, or the model answered without a usable
+            missing or blank, or the model returned no usable
             build_report call.
     """
     if not entries:
