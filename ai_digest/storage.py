@@ -13,8 +13,8 @@
 #      <DATA_DIR>/<YYYY-MM-DD>/summary.png   composite daily image
 #      <DATA_DIR>/<YYYY-MM-DD>/topic-N.png   topic illustrations
 #
-#  This module owns every path computation of the application. It also
-#  validates the date strings it receives, because they arrive from URL
+#  This module computes all application paths. It also validates the date
+#  strings it receives, because they arrive from URL
 #  path segments in the Flask viewer and must never escape DATA_DIR.
 #
 #  A report is built in a staging directory beside the archive dates,
@@ -468,8 +468,9 @@ def _read_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
         path = os.path.join(report_dir(data_dir, date), REPORT_FILENAME)
     except ValueError:
         return None
-    # os.path.isfile() would read a stat() failure, such as EIO or a
-    # refused permission, as an absent file. Only absence is None here.
+    # os.path.isfile() would treat a stat() failure, such as EIO or a
+    # permission error, as an absent file. Only absence is treated as None
+    # here.
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
@@ -495,8 +496,8 @@ def _read_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
         return None
     if len(topics) > MAX_REPORT_TOPICS:
         # The summary image draws at most this many cards, so a longer
-        # report could never be shown consistently. It is refused whole
-        # rather than cut down to fit.
+        # report could never be shown consistently. The entire report is
+        # rejected rather than truncated to fit.
         logger.warning("report %s holds %d topics, above the limit of %d",
                        date, len(topics), MAX_REPORT_TOPICS)
         return None

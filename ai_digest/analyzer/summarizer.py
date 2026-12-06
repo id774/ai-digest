@@ -558,7 +558,7 @@ def summarize(entries: List[Entry], api_key: Optional[str], model: str,
             some tool without naming it, 'auto' lets the model choose
             and disables parallel tool use.
         text_json_fallback: Accept a report written as JSON text when
-            no tool call came back.
+            no tool call was returned.
         max_retries: Maximum number of retries per request. None preserves
             the SDK default. 0 allows a single request attempt.
         max_output_tokens: Tokens the model may produce in one answer.
@@ -574,7 +574,7 @@ def summarize(entries: List[Entry], api_key: Optional[str], model: str,
         An empty input yields an empty list without calling the API.
 
     Raises:
-        RuntimeError: The model answered without invoking build_report.
+        RuntimeError: The model returned a response without invoking build_report.
     """
     if not entries:
         return []

@@ -114,8 +114,8 @@ DISCLAIMER = (
 
 # Look back window announced when the caller does not say which one the
 # collectors used. It matches LOOKBACK_HOURS in config.py. lookback_hours
-# is None, rather than this default, for a demo report, which has no
-# collection window of its own to announce.
+# is None, rather than this default, for a demo report because a demo
+# report has no collection window to display.
 DEFAULT_LOOKBACK_HOURS = 24
 
 # A non-demo report whose recorded length cannot be used for display.
