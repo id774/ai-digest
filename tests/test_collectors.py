@@ -956,14 +956,14 @@ class EmptyCollectionMessageTest(unittest.TestCase):
         message = self.describe(sources_total=4, items_seen=120,
                                 items_outside_window=120)
 
-        self.assertIn("4 of 4 sources answered and offered 120 items", message)
+        self.assertIn("4 of 4 sources responded and returned 120 items", message)
         self.assertIn("last 48 hours", message)
         self.assertNotIn("network connection", message)
 
     def test_sources_answered_empty(self):
         message = self.describe(sources_total=4)
 
-        self.assertIn("returned no item at all", message)
+        self.assertIn("returned no items", message)
         self.assertIn("ARXIV_CATEGORIES", message)
 
     def test_mentions_the_failed_sources_of_a_partial_pass(self):
@@ -971,7 +971,7 @@ class EmptyCollectionMessageTest(unittest.TestCase):
                                 items_seen=30, items_outside_window=30,
                                 failures=["b: timed out"])
 
-        self.assertIn("3 of 4 sources answered", message)
+        self.assertIn("3 of 4 sources responded", message)
         self.assertIn("The remaining 1 could not be read", message)
         self.assertIn("b: timed out", message)
 

@@ -744,13 +744,13 @@ def describe_empty_collection(result: CollectionResult,
                     result.sources_total, detail))
 
     if result.items_seen == 0:
-        reached = ("{0} of {1} sources answered but returned no item at all. "
+        reached = ("{0} of {1} sources responded but returned no items. "
                    "Check ARXIV_CATEGORIES and NEWS_FEED_URLS.".format(
                        result.sources_read, result.sources_total))
     else:
         scope = ("within the last {0} hours".format(lookback_hours)
                  if window is None else window)
-        reached = ("{0} of {1} sources answered and offered {2} items, none "
+        reached = ("{0} of {1} sources responded and returned {2} items, none "
                    "of them published {3}. Raise --lookback-hours or "
                    "LOOKBACK_HOURS, or review ARXIV_CATEGORIES and "
                    "NEWS_FEED_URLS.".format(

@@ -290,8 +290,8 @@ model to the next, which is what `SUMMARIZER_THINKING_MODE` and
 fails and the log shows `stop_reason=max_tokens` together with
 `content_types=thinking`, the model used the whole output budget thinking and
 never reached the tool call. Set `SUMMARIZER_THINKING_MODE=disabled` before
-raising `MAX_OUTPUT_TOKENS`: more budget only buys more thinking, it does not
-buy a tool call.
+raising `MAX_OUTPUT_TOKENS`: increasing the token limit may only give the model
+more tokens for reasoning, without producing a tool call.
 
 ### When the endpoint returns no tool call
 
@@ -394,8 +394,8 @@ an `anthropic-compatible` endpoint is regularly neither Anthropic nor operated
 by it, and `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`
 are also the names the Anthropic SDK and other tools read from the environment
 on their own, so a value exported for one of those decided where a digest was
-sent. One endpoint answers at a time, so there is now one set of settings for
-whichever is configured.
+sent. Only one endpoint is used at a time, so there is now one set of settings
+for whichever is configured.
 
 | Old | New |
 |---|---|
@@ -607,9 +607,9 @@ python cli.py clean                   # list directories with invalid date names
 `render` never calls the API, so it is the cheap way to try a layout change on
 an existing report. A stored report holding more than six topics is refused as
 corrupt: `render` exits with status `1` and leaves the report as it was, and the
-viewer answers 404 for it. A topic image that does not resolve to a file inside
-the report directory is left out of the page, while the rest of the topic is
-kept.
+viewer returns HTTP 404 for it. A topic image that does not resolve to a file
+inside the report directory is left out of the page, while the rest of the topic
+is kept.
 
 `--date` and `render`'s `DATE` argument must name a real calendar date, not
 merely a `YYYY-MM-DD`-shaped string: `--date 2026-02-31` is refused by the
@@ -731,9 +731,10 @@ Do not run `prune` while `run`, `demo`, `render`, `clean` or another `prune`
 writes to the same archive: nothing locks against it. Keep the archive's mount
 layout unchanged throughout the command, from preview or candidate selection
 through removal. Prune does not lock the mount namespace.
-The viewer keeps serving during a prune, and answers a deleted date as it
-answers any date never stored. `prune` calls no API, makes no network request
-and needs no setting other than `DATA_DIR`.
+The viewer remains available during pruning. It responds to requests for a
+deleted date in the same way as requests for a date that has never been stored.
+`prune` calls no API, makes no network request and needs no setting other than
+`DATA_DIR`.
 
 ### Cleaning invalid date directories
 
@@ -861,7 +862,7 @@ depends on a run having succeeded.
 | Code | Meaning |
 |---|---|
 | `0` | The command completed. `--help` and `--version` also end here |
-| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a setting holds a value no backend can serve, or `prune` or `clean` could not read the archive or remove a directory |
+| `1` | The command failed: nothing was collected, no topic could be built, a credential is missing, a configuration value is unsupported by the selected backend, or `prune` or `clean` could not read the archive or remove a directory |
 | `2` | The command line itself was rejected by the parser, for example a count that is not a positive whole number, or a `run --date` after today. Nothing was collected and no request was made |
 
 `deploy/ai-digest.cron` redirects both stdout and stderr into
@@ -886,7 +887,7 @@ Every failure names its cause at `ERROR` level and ends the run:
 | `Model returned no build_report tool call` | The endpoint answered without calling the tool. See [When the endpoint returns no tool call](#when-the-endpoint-returns-no-tool-call) |
 | `... so the report is truncated. Lower MAX_TOPICS or raise MAX_OUTPUT_TOKENS.` | The answer was cut off mid-object. A truncated report is refused rather than published in part |
 | `the model returned no usable topic` | The response was received, but no usable topic remained after validation. `--verbose` dumps the whole response body |
-| `no stored report for DATE` | `render` was given a date the archive does not hold |
+| `no stored report for DATE` | `render` was given a date for which no report is stored |
 
 A degraded source produces a `WARNING`, not a failed run. An unreachable feed,
 a page that cannot be scraped, and a refused image each allow the run to
@@ -919,9 +920,9 @@ scheduled run.
 
 The `api response:` line is the one to read when a run fails: `stop_reason` and
 `content_types` say whether the model called the tool, wrote text instead, or
-spent the budget thinking. The response body itself is logged at `DEBUG` only,
-which `--verbose` turns on, because it runs into thousands of tokens and would
-swamp the log file.
+used the available output tokens for reasoning. The response body itself is
+logged at `DEBUG` only, which `--verbose` turns on, because it runs into
+thousands of tokens and would swamp the log file.
 
 No credential appears at any level. A missing key is reported as missing, never
 quoted, and neither the key nor the token is included in a message that names a
@@ -950,7 +951,7 @@ or a CI step should check.
 The repository root must be the working directory, because the tests import the
 top level modules (`config`, `cli`, `ai_digest`) from there. Running a file
 directly as `python tests/test_config.py` fails with `ModuleNotFoundError`,
-since then only `tests/` lands on the import path. Always go through
+since then only `tests/` is added to the import path. Always go through
 `python -m unittest`.
 
 Narrower selections use the same runner:
