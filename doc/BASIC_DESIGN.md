@@ -28,10 +28,11 @@ The following decisions shape everything below.
 - **`Entry` and `Topic` are the whole internal interface.** Everything below the
   collectors works from `Entry`, everything above the summarizers works from
   `Topic`. That is what makes a new source a change to one directory.
-- **API-backed topic editors answer into a schema, and the application owns the
-  facts.** Model-backed answers identify collected input items, and the real
-  citation URLs are restored from collected data. The `plain` backend keeps the
-  collected title and URL directly and does not ask a model for either one.
+- **API-backed topic editors return structured responses, and the application
+  supplies the source data.** Model-backed answers identify collected input
+  items, and the real citation URLs are restored from collected data. The
+  `plain` backend keeps the collected title and URL directly and does not ask
+  a model for either one.
 - **Settings are resolved in `config.py`, and each execution path resolves only
   what it uses.** No module below reads `os.environ`, every batch setting also
   has a command line option, and a setting outside a path's own scope cannot
