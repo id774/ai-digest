@@ -662,9 +662,9 @@ The following properties of this module carry weight:
   alike, and the stored topics and `report.json` stay as they were.
 - **A stored report above six topics is unreadable.** `load_report()` returns
   `None` for it, as for any corrupt report, because the summary image draws six
-  cards at most. The viewer answers 404 and `render` exits 1 without touching
-  the stored files. Nothing is cut down to six. `list_dates()` still counts a
-  date by its shape and its `report.json`, not by what the file holds.
+  cards at most. The viewer returns HTTP 404 and `render` exits 1 without
+  touching the stored files. Nothing is cut down to six. `list_dates()` still
+  counts a date by its shape and its `report.json`, not by what the file holds.
 
 Listing returns only directories that are named like a date, hold a report,
 *and* name a calendar date that actually exists, newest first.
