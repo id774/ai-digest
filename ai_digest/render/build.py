@@ -14,7 +14,7 @@
 #  The Flask application does not depend on this module's batch rendering.
 #  It renders the same templates on demand and imports only with_local_images
 #  from here, which validates local image references before display. Batch
-#  rendering exists only to make the archive self contained.
+#  rendering exists only to make the archive self-contained.
 #
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest

@@ -5,7 +5,7 @@
 # app.py: Flask viewer of ai-digest
 #
 #  Description:
-#  This module serves the reports produced by cli.py. It is read only:
+#  This module serves the reports produced by cli.py. It is read-only:
 #  no route collects data or calls a summarization endpoint, so the web
 #  process needs neither an endpoint credential nor outbound network
 #  access, and a slow or failing batch cannot affect the site. Its

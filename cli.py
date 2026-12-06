@@ -25,7 +25,7 @@
 #  viewer has something to show before an API key is configured.
 #
 #  The 'prune' command removes old reports when the operator asks for
-#  it. It lists what is older than the days kept and changes nothing
+#  it. It lists reports older than the retention period and changes nothing
 #  unless --apply is given. It is never run by the pipeline itself.
 #
 #  The 'clean' command lists directories with invalid date names and

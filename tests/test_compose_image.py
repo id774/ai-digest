@@ -186,9 +186,9 @@ class DataSourceLabelTest(unittest.TestCase):
                          compose_image._data_source_label(topics))
 
     def test_a_malformed_stored_url_is_skipped_without_raising(self):
-        # A stored source URL is only ever checked as a string. One
-        # urlparse() itself refuses, a malformed IPv6 literal here,
-        # must not raise out of a rebuild.
+        # A stored source URL is only checked as a string. A malformed IPv6
+        # literal that urlparse() rejects must not cause an exception to
+        # propagate out of a rebuild.
         topics = [self.topic(["https://[::1/x"])]
 
         self.assertEqual(compose_image.DATA_SOURCE_NONE,

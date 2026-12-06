@@ -43,7 +43,8 @@
 #    - Resolve exactly the settings section 6.1 assigns each scope.
 #    - Keep the exported-environment-over-.env-over-default precedence
 #      for a relevant setting, without exporting an unrelated .env entry,
-#      and never fall an invalid exported font path back to a valid .env one.
+#      and never fall back to a valid font path from .env when the exported
+#      path is invalid.
 #    - Let the viewer and 'list' ignore a batch-only or legacy setting
 #      error, an unusable AI_DIGEST_FONT_PATH included.
 #    - Let 'render', 'demo' and 'run' ignore what is out of their own

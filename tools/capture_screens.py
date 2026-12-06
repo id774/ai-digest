@@ -6,7 +6,7 @@
 #
 #  Description:
 #  This script captures the screenshots embedded in the README. It
-#  starts the read only Flask viewer on a loopback port, drives a
+#  starts the read-only Flask viewer on a loopback port, drives a
 #  headless Chromium over the archive already on disk and writes one PNG
 #  per page and viewport into doc/screenshots/. The composite image of
 #  the captured report is copied there as well, so that every image the

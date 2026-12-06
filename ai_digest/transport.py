@@ -14,9 +14,9 @@
 #  send a plaintext request on the caller's behalf.
 #
 #  Published citations are a separate concern: a report may still carry
-#  an ordinary absolute http or https link, and rendering it is the
-#  business of ai_digest.is_safe_url() and ai_digest.safe_url(), which
-#  this module does not touch.
+#  an ordinary absolute http or https link. Rendering it is handled by
+#  ai_digest.is_safe_url() and ai_digest.safe_url(), which this module
+#  does not change.
 #
 #  Author: id774 (More info: https://id774.net)
 #  Source Code: https://github.com/id774/ai-digest
