@@ -152,7 +152,8 @@ variables take precedence over `.env` values.
 The settings that address the endpoint are named after the summarization stage
 rather than after a vendor, because the same key, base URL and model reach
 whichever endpoint is configured. The `ANTHROPIC_*` and `OPENAI_*` names they
-replaced are refused at startup and answered with their replacement. See
+replaced are rejected at startup, with an error message identifying their
+replacements. See
 [Renamed settings](#renamed-settings).
 
 ### 5. Verify the installation
