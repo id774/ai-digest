@@ -11,6 +11,8 @@ v1.3.1 (Release Date: TBD)
   debug response output.
 - Refuse to publish a report when its required stylesheet cannot be copied.
 - Show an unknown period for a non-demo report with an invalid stored length.
+- Improve English in documentation, source comments, and diagnostic messages,
+  and clarify repository maintenance policies.
 
 v1.3 (2026-11-24)
 -----------------
