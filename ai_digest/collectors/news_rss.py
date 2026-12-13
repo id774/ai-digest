@@ -29,6 +29,8 @@
 #  - feedparser, requests
 #
 #  Version History:
+#  v1.8 2026-12-13
+#       Skip articles without usable publication timestamps.
 #  v1.7 2026-12-02
 #       Keep articles within the window the caller sets, closed at its end
 #       for a past report date, an incompatible change to run --date.
@@ -94,19 +96,19 @@ def _entry_datetime(raw_entry) -> datetime:
     feedparser exposes the parsed struct_time in UTC, so it is turned
     into an epoch with calendar.timegm(). time.mktime() would read it as
     local time and shift every entry by the offset of the host, which
-    narrows or widens the look back window. Feeds that omit both
-    published and updated timestamps are treated as epoch old, which
-    makes the age filter drop them.
+    narrows or widens the look back window. An entry without either
+    timestamp is rejected rather than assigned a publication time.
 
     Raises:
-        ValueError: The parsed time is outside the range a datetime can
-            represent, such as year 0 or year 10000.
+        ValueError: Both timestamps are missing, or the parsed time is
+            outside the range a datetime can represent, such as year 0
+            or year 10000.
     """
     parsed = getattr(raw_entry, "published_parsed", None)
     if parsed is None:
         parsed = getattr(raw_entry, "updated_parsed", None)
     if parsed is None:
-        return datetime.fromtimestamp(0, tz=timezone.utc)
+        raise ValueError("missing publication time")
     try:
         return datetime.fromtimestamp(calendar.timegm(parsed),
                                       tz=timezone.utc)
@@ -208,8 +210,9 @@ def collect(feed_urls: List[str], lookback_hours: int, timeout: int = 15,
             try:
                 published = _entry_datetime(raw_entry)
             except ValueError:
-                logger.warning("dropping entry with unrepresentable "
-                               "publication time from %s", origin)
+                logger.warning("dropping entry with missing or "
+                               "unrepresentable publication time from %s",
+                               origin)
                 continue
             if (published > end or published < threshold
                     or (published == end and not end_inclusive)):

@@ -196,7 +196,9 @@ and resolves any override of them.
   streamed and counted as it arrives rather than buffered by
   `response.content` in full, so a response past
   `MAX_COLLECTOR_RESPONSE_BYTES` (8 MiB) is refused as a source-local
-  failure instead of being read to exhaustion first.
+  failure instead of being read to exhaustion first. Intermediate redirect
+  bodies are closed without being read. The final response remains subject
+  to the caller's body size limit.
 
 ```text
 configured target
@@ -223,8 +225,9 @@ ordinary source failure and collection continues with the remaining sources.
 URL, so that the timeout and the User-Agent apply to every source. Markup is
 stripped from summaries and their length is capped, because a feed summary is
 sometimes the whole article and only its beginning is useful for judging it.
-An RSS article without a nonblank title is skipped without discarding the
-other articles in the feed. The application does not invent a title.
+A paper or news article without a nonblank title is skipped without
+discarding the other entries from its source. The application does not invent
+a title.
 
 Both drop an item whose link is not an ordinary absolute web URL that names a
 host, so an unsafe scheme never enters the archive in the first place.
@@ -249,7 +252,9 @@ An entry dated at or after the end it is denied is counted with the others
 outside the window and does not stop the scan of the rest of its source. An
 entry whose parsed time a `datetime` cannot represent, such as year 0 or 10000,
 is dropped alone with a warning naming no URL: it neither fails its source nor
-counts as outside the window. The comparison itself never consults the host's
+counts as outside the window. An entry without a usable publication timestamp
+is dropped with a warning. It does not fail its source or count as outside the
+collection window. The comparison itself never consults the host's
 local time zone, so the window is the same number of real hours on every host.
 Only where the end of a past date's window lies depends on the host's calendar,
 as section 14 describes. A collector called without `E` takes the current UTC
@@ -643,9 +648,11 @@ The following properties of this module carry weight:
   error, a payload that is not a mapping, topics that are not a list of
   mappings, statistics that are not a mapping, or a topic that will not rebuild
   all mean "no report". The viewer turns that into a 404, so one corrupt day
-  cannot take the archive down. An impossible calendar date reaches this same
-  defensive path, since `report_dir()` raising `ValueError` for it is caught
-  where every other lookup failure is.
+  cannot take the archive down. A JSON document that exceeds the decoder's
+  recursion limit, or contains a string that cannot be encoded as UTF-8 in
+  the stored report, is also treated as corrupt. An impossible calendar date
+  reaches this same defensive path, since `report_dir()` raising `ValueError`
+  for it is caught where every other lookup failure is.
 - **A stored asset is resolved through `report_local_asset_path()` alone.**
   A topic's `image` field is untrusted by the time a consumer opens it —
   read from `report.json` on disk, or named in a URL path segment — so an
@@ -1242,6 +1249,9 @@ and would swamp a mail. No credential appears at any level.
 For `run`, the log handlers redact the resolved endpoint credentials before
 emission, including values echoed in API responses, SDK logs and exceptions.
 The request and response data used by the pipeline are left unchanged.
+A report containing a recognized form of the configured endpoint credential is
+refused before publication. The diagnostic does not quote the credential, and
+an existing report for that date remains unchanged.
 An overridden SUMMARIZER_BASE_URL is logged by setting name only, with its
 value redacted. Invalid endpoint errors do not quote the URL.
 

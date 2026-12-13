@@ -87,14 +87,18 @@
 #      traceback, and leave a setting a valid option replaces unread.
 #    - Redact endpoint credentials in normal and verbose run logs, including
 #      API responses, exceptions and SDK logs, without changing the request.
+#    - Refuse to publish a report whose topic carries the configured
+#      credential, before drawing images, leaving the existing report of
+#      that date unchanged and no staging directory behind.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the window cases run cli.main() and publish)
 #
 #  Version History:
-#  v1.4 2026-12-03
-#       Cover credential redaction in run logs and API responses.
+#  v1.4 2026-12-13
+#       Cover credential redaction in run logs and API responses, and refusal
+#       to publish reports containing credentials.
 #  v1.3 2026-12-02
 #       Cover the report date and collection window run --date selects.
 #  v1.2 2026-09-23
@@ -699,7 +703,8 @@ class CredentialLogRedactionTest(unittest.TestCase):
             logger.propagate = propagate
             logger.disabled = disabled
 
-    def run_endpoint(self, backend, token, verbose, fail=False):
+    def run_endpoint(self, backend, token, verbose, fail=False, *,
+                     publish_secret=False):
         secret = self.SECRET
         auth = {"summarizer_auth_token" if token else
                 "summarizer_api_key": secret}
@@ -707,7 +712,7 @@ class CredentialLogRedactionTest(unittest.TestCase):
                         "2026-12-02T20:00:00+00:00")
         collection = CollectionResult(sources_total=1, entries=[article])
         payload = {"topics": [
-            {"title": secret, "category": 5,
+            {"title": secret, "category": "news" if publish_secret else 5,
              "bullets": ["x", "y"], "source_indexes": [0]},
             {"title": "public topic", "category": "news",
              "bullets": ["public bullet one", "public bullet two"],
@@ -757,7 +762,7 @@ class CredentialLogRedactionTest(unittest.TestCase):
                     try:
                         raise RuntimeError(
                             "endpoint refused Authorization: Bearer " + secret
-                            + "; fixture-error-401")
+                            + ". fixture-error-401")
                     except RuntimeError:
                         sdk.exception("SDK failure: %s", secret)
                         raise
@@ -773,6 +778,20 @@ class CredentialLogRedactionTest(unittest.TestCase):
                             summarizer_base_url="https://example.test/v1",
                             summarizer_model="fixture-model",
                             data_dir=data_dir, **auth)
+            if publish_secret:
+                existing = os.path.join(data_dir, "2026-12-03")
+                os.makedirs(existing)
+                with open(os.path.join(existing, "sentinel.txt"),
+                          "wb") as handle:
+                    handle.write(b"previous report")
+                publication = mock.patch.object(
+                    cli, "build_and_publish_report",
+                    wraps=cli.build_and_publish_report)
+                image_stub = mock.patch.object(cli, "attach_images")
+            else:
+                publication = mock.patch.object(
+                    cli, "build_and_publish_report", return_value=True)
+                image_stub = contextlib.nullcontext()
             with mock.patch.object(cli, "load_run_config",
                                    return_value=config), \
                     mock.patch.object(cli, "_now",
@@ -783,9 +802,16 @@ class CredentialLogRedactionTest(unittest.TestCase):
                                       return_value=True), \
                     mock.patch.object(module, "_build_client",
                                       return_value=client) as build, \
-                    mock.patch.object(cli, "build_and_publish_report",
-                                      return_value=True) as publish:
+                    image_stub as images, \
+                    publication as publish:
                 result = cli.main(["run", "--verbose"] if verbose else ["run"])
+            if publish_secret:
+                images.assert_not_called()
+                self.assertEqual(["2026-12-03"], os.listdir(data_dir))
+                self.assertEqual(["sentinel.txt"], os.listdir(existing))
+                with open(os.path.join(existing, "sentinel.txt"),
+                          "rb") as handle:
+                    self.assertEqual(b"previous report", handle.read())
 
         create.assert_called_once()
         build.assert_called_once()
@@ -806,6 +832,12 @@ class CredentialLogRedactionTest(unittest.TestCase):
                         "the response changed during logging")
         if fail:
             publish.assert_not_called()
+        elif publish_secret:
+            publish.assert_called_once()
+            self.assertTrue(
+                any(secret in topic.title
+                    for topic in publish.call_args.args[2]),
+                "no published topic title carried the fixture credential")
         else:
             publish.assert_called_once()
             topics = publish.call_args.args[2]
@@ -867,6 +899,19 @@ class CredentialLogRedactionTest(unittest.TestCase):
                         self.assertIn("RuntimeError: endpoint refused", text)
                         self.assertIn("fixture-error-401", text)
                         self.assertIn("<redacted>", text)
+
+    def test_run_refuses_to_publish_a_report_with_a_credential(self):
+        for backend, token in (("anthropic", False), ("openai", True)):
+            with self.subTest(backend=backend, token=token), \
+                    self.capture_logs() as (_, stderr, stdout):
+                self.assertEqual(1, self.run_endpoint(
+                    backend, token, False, publish_secret=True))
+                self.assertEqual("", stdout.getvalue())
+                text = stderr.getvalue()
+                self.assert_secret_absent(text)
+                self.assertIn(
+                    "refusing to publish a report containing a credential",
+                    text)
 
     def test_log_filter_redacts_serialized_credentials(self):
         for credential in ('fixture-"quote\\slash.+[x]', "fixture-雪-ABC",

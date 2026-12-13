@@ -150,6 +150,9 @@
 #    'run' command, unless SUMMARIZER_BACKEND=plain is used
 #
 #  Version History:
+#  v2.9 2026-12-13
+#       Refuse publication of reports containing a recognized endpoint
+#       credential.
 #  v2.8 2026-12-04
 #       Add a separate manual command to clean invalid date directories.
 #  v2.7 2026-12-03
@@ -341,6 +344,19 @@ class _CredentialLogFilter(logging.Filter):
         record.stack_info = (self._pattern.sub("<redacted>", stack)
                              if stack else stack)
         return True
+
+    def contains_credential(self, value: Any) -> bool:
+        """ Return True when a report value contains a credential form. """
+        if self._pattern is None:
+            return False
+        if isinstance(value, str):
+            return self._pattern.search(value) is not None
+        if isinstance(value, dict):
+            return any(self.contains_credential(item)
+                       for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(self.contains_credential(item) for item in value)
+        return False
 
 
 @contextmanager
@@ -736,7 +752,7 @@ def describe_empty_collection(result: CollectionResult,
         return ("no source configured. Set ARXIV_CATEGORIES or "
                 "NEWS_FEED_URLS.")
 
-    detail = "; ".join(result.failures)
+    detail = ", ".join(result.failures)
     if result.sources_failed == result.sources_total:
         return ("no entry collected: all {0} sources failed, so nothing was "
                 "read at all. Check the network connection, the proxy "
@@ -839,9 +855,20 @@ def build_and_publish_report(config: Config, date: str, topics: List[Topic],
         True once the report is published. False when generation or
         publication failed. Either failure is logged before returning.
     """
+    credential_filter = _CredentialLogFilter(config.summarizer_api_key,
+                                             config.summarizer_auth_token)
+    if (credential_filter.contains_credential(stats)
+            or any(credential_filter.contains_credential(topic.to_dict())
+                   for topic in topics)):
+        logger.error("refusing to publish a report containing a credential")
+        return False
     try:
         with publication_workspace(config.data_dir, date) as staging_dir:
             attach_images(topics, staging_dir, config, scrape=scrape)
+            if any(credential_filter.contains_credential(topic.to_dict())
+                   for topic in topics):
+                raise ValueError(
+                    "refusing to publish a report containing a credential")
             write_report_json(staging_dir, date, topics, stats)
             compose_image.compose(
                 date, topics, staging_dir, config.font_path,
@@ -934,7 +961,7 @@ def command_run(args: argparse.Namespace, config: Config) -> int:
                        "failed (%s).",
                        collection.sources_read, collection.sources_total,
                        collection.sources_failed,
-                       "; ".join(collection.failures))
+                       ", ".join(collection.failures))
 
     unique = deduplicate(collected)
     try:
@@ -1292,9 +1319,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """ Build the command line parser and parse the arguments. """
     parser = argparse.ArgumentParser(
         prog="cli.py",
-        description="Generate the daily AI digest report. Every setting "
-                    "except the credentials can be given as an option, "
-                    "which overrides the environment and .env.",
+        description="Generate the daily AI digest report. Command options "
+                    "override the environment and .env for the settings "
+                    "used by each command. The endpoint credentials and "
+                    "the viewer port have no command option.",
     )
     parser.add_argument("-v", "--version", action="version",
                         version=__version__)

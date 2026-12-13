@@ -32,10 +32,11 @@ sudo apt update
 sudo apt install nginx git python3 python3-venv python3-pip fonts-noto-cjk
 ```
 
-`fonts-noto-cjk` is not optional in practice. Every string drawn into an image
-is Japanese, and without a CJK font the generated cards and the composite
-summary image show empty boxes where the text should be. The HTML report stays
-correct either way, so this failure is visible only in the images.
+`fonts-noto-cjk` is not optional in practice. The images contain fixed Japanese
+labels, and API-backed reports also contain Japanese topic text. Plain-mode
+titles and bullets retain their source language. Without a CJK font the
+Japanese text in the generated cards and composite summary image may appear
+as empty boxes. The HTML report is unaffected by the image font setting.
 
 Create an unprivileged account and install the repository:
 
@@ -110,8 +111,9 @@ it. Its user and paths must match the installation. The unit sets `DATA_DIR`
 and `PORT` directly in its `Environment=` lines. Those exported values take
 precedence over matching `.env` entries, and the viewer's scoped loader ignores
 batch-only settings. `ExecStart` binds gunicorn to that same `PORT` rather than
-a separate literal, so adjust the port in one place. Edit both if the default
-3000 is taken.
+a separate literal. If the default port 3000 is unavailable, change `PORT`
+in the unit. Use the same port in the nginx `proxy_pass` directive and in
+all loopback health check commands below.
 
 ```sh
 sudo cp deploy/ai-digest.service /etc/systemd/system/
@@ -174,6 +176,8 @@ to it, so repeating the command is safe.
 
 Edit a copy of [`deploy/ai-digest.conf`](../deploy/ai-digest.conf) before
 enabling it. Replace the server name and the certificate paths with real values.
+If the unit uses a port other than 3000, use that port in the upstream address
+in proxy_pass.
 
 ```sh
 sudo cp deploy/ai-digest.conf /etc/nginx/sites-available/ai-digest.conf
@@ -314,8 +318,9 @@ restarting the viewer: its unit supplies `DATA_DIR` and `PORT` directly, and
 settings outside the viewer's scope are not used by it. The batch reads `.env`
 on every run, so it needs no restart step of its own either. Changing
 `DATA_DIR` or `PORT` in the unit's `Environment=` lines requires
-`systemctl daemon-reload` followed by a restart. Changing the nginx block
-requires `nginx -t` and a reload.
+`systemctl daemon-reload` followed by a restart. If PORT changes, update the
+nginx upstream address and the loopback health check URL to match. Changing
+the nginx block requires `nginx -t` and a reload.
 
 **Rotate the API key** by replacing it in `.env`. The viewer does not use the
 key: although `config.py` may parse `.env`, the credential is outside the
@@ -346,12 +351,20 @@ is not reproducible after the fact, because the feeds have moved on and the
 model would answer differently. Collecting a past date again, described under
 [When a run fails](#when-a-run-fails), writes a new report for that day.
 It does not bring the earlier one back, and it replaces it once it succeeds.
-It is plain files, so any file level backup serves:
+Set `archive_dir` to the absolute path of the archive actually used by the
+batch and the viewer. The example uses the default installation path. Run the
+backup when no command is writing to the archive. The backup destination is
+owned by root, so this command uses elevated privileges only for the backup.
 
 ```sh
-sudo -u ai-digest tar czf /var/backups/ai-digest-$(date +%F).tar.gz \
-    -C /opt/ai-digest data/reports
+archive_dir=/opt/ai-digest/data/reports
+sudo sh -c 'umask 077; tar czf "$1" -C "$2" .' sh \
+    "/var/backups/ai-digest-$(date +%F).tar.gz" "$archive_dir"
 ```
+
+The archive contains the contents of `DATA_DIR`. Restore them into the
+intended archive directory, not into a fixed path relative to the clone.
+Preserve the ownership and permissions required by the batch and viewer.
 
 Back up `.env` securely as well. The virtual environment and the clone are both
 reproducible and need no backup.

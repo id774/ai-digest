@@ -26,8 +26,10 @@ python cli.py list                     # confirm it was stored
 ```
 
 The date defaults to the one recorded in the sample, so repeated runs
-overwrite the same directory instead of filling the archive. Delete
-`data/reports/<date>/` to remove the demo again.
+overwrite the same directory instead of filling the archive. To remove
+the demo, delete its date directory under the `DATA_DIR` used when it was
+generated. Confirm that the directory holds the demo report before
+deleting it.
 
 ## What the demo replaces
 
@@ -63,7 +65,7 @@ the installed font and Pillow version can change them.
 
 ## How the demo differs from a live report
 
-Two differences are visible on screen and are worth knowing before
+Three differences are visible on screen and are worth knowing before
 reading the demo as a preview of your own runs:
 
 - **The entries are landmark papers, not a day of arXiv.** They are real
@@ -85,9 +87,10 @@ image draw Japanese text. See [Japanese font](../README.md#japanese-font).
 
 ## Screenshots
 
-The images under [`doc/screenshots/`](screenshots) were produced from a
-demo run by `tools/capture_screens.py`, which starts the read only
-viewer on a loopback port and drives a headless Chromium over it. The
+The checked-in images under [`doc/screenshots/`](screenshots) include a
+collected report. `tools/capture_screens.py` captures a report from the
+selected archive. It starts the read only viewer on a loopback port and
+drives a headless Chromium over it. The
 composite image is drawn by the batch rather than by a page, so the
 script copies `summary.png` out of the report instead of capturing it.
 One command therefore refreshes every image the README embeds.

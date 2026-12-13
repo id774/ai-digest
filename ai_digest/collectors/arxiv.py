@@ -33,6 +33,8 @@
 #  - feedparser, requests
 #
 #  Version History:
+#  v1.9 2026-12-13
+#       Skip papers without usable timestamps or nonblank titles.
 #  v1.8 2026-12-02
 #       Collect within the window the caller sets and search a past date's
 #       window by submittedDate, an incompatible change to run --date.
@@ -101,19 +103,19 @@ def _entry_datetime(raw_entry) -> datetime:
     feedparser exposes the parsed struct_time in UTC, so it is turned
     into an epoch with calendar.timegm(). time.mktime() would read it as
     local time and shift every entry by the offset of the host, which
-    narrows or widens the look back window. Entries without a usable
-    timestamp are reported as the epoch so that the age filter discards
-    them.
+    narrows or widens the look back window. An entry without either
+    timestamp is rejected rather than assigned a publication time.
 
     Raises:
-        ValueError: The parsed time is outside the range a datetime can
-            represent, such as year 0 or year 10000.
+        ValueError: Both timestamps are missing, or the parsed time is
+            outside the range a datetime can represent, such as year 0
+            or year 10000.
     """
     parsed = getattr(raw_entry, "published_parsed", None)
     if parsed is None:
         parsed = getattr(raw_entry, "updated_parsed", None)
     if parsed is None:
-        return datetime.fromtimestamp(0, tz=timezone.utc)
+        raise ValueError("missing publication time")
     try:
         return datetime.fromtimestamp(calendar.timegm(parsed),
                                       tz=timezone.utc)
@@ -278,8 +280,9 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
             try:
                 published = _entry_datetime(raw_entry)
             except ValueError:
-                logger.warning("dropping paper with unrepresentable "
-                               "publication time from arXiv %s", category)
+                logger.warning("dropping paper with missing or "
+                               "unrepresentable publication time from "
+                               "arXiv %s", category)
                 continue
             if published > end or (published == end and not end_inclusive):
                 # A date after the window is outside it as well. Later
@@ -298,10 +301,14 @@ def collect(categories: List[str], max_results: int, lookback_hours: int,
             if not is_safe_url(url):
                 logger.warning("dropping paper with unusable link")
                 continue
+            title = _normalize_text(getattr(raw_entry, "title", ""))
+            if not title:
+                logger.warning("dropping paper without a title")
+                continue
             seen_urls.add(url)
             entries.append(Entry(
                 source_type="paper",
-                title=_normalize_text(getattr(raw_entry, "title", "")),
+                title=title,
                 url=url,
                 summary=_normalize_text(getattr(raw_entry, "summary", "")),
                 published=published.isoformat(),

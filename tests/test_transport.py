@@ -56,12 +56,16 @@
 #      connection layer passes to getaddrinfo().
 #    - Refuse an initial target or a redirect carrying URL userinfo before
 #      a further request, without echoing the URL in the error.
+#    - Leave an intermediate redirect body unread when a real Session
+#      serves the hops through a scripted adapter, and close both responses.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - requests
 #
 #  Version History:
+#  v1.4 2026-12-13
+#       Cover unread redirect bodies using a real Requests session.
 #  v1.3 2026-11-11
 #       Cover unbracketed IPv6 hosts and refusal of credential-bearing
 #       initial and redirected URLs before further requests.
@@ -76,10 +80,13 @@
 ########################################################################
 
 import contextlib
+import io
 import signal
 import time
 import unittest
 from unittest import mock
+
+import urllib3
 
 from ai_digest import transport
 
@@ -591,6 +598,73 @@ class SessionClosureTest(unittest.TestCase):
                     pass
 
         session.__exit__.assert_called_once()
+
+
+class _CountingBody(io.BytesIO):
+    """ Raw body stream that records how many bytes were read from it. """
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.bytes_read = 0
+
+    def read(self, *args):
+        chunk = super().read(*args)
+        self.bytes_read += len(chunk)
+        return chunk
+
+    def readinto(self, buffer):
+        count = super().readinto(buffer)
+        self.bytes_read += count
+        return count
+
+
+class _ScriptedAdapter(transport.requests.adapters.HTTPAdapter):
+    """ Transport adapter returning scripted urllib3 responses in order. """
+
+    def __init__(self, replies):
+        super().__init__()
+        self.replies = list(replies)
+
+    def send(self, request, **kwargs):
+        status, headers, body = self.replies.pop(0)
+        raw = urllib3.HTTPResponse(body=body, headers=headers,
+                                   status=status, preload_content=False,
+                                   decode_content=False,
+                                   request_method=request.method)
+        return self.build_response(request, raw)
+
+
+class RedirectBodyTest(unittest.TestCase):
+    """
+    A real requests.Session prepares Response.next even with automatic
+    redirects turned off, which reads the redirect body. https_get()
+    must leave an intermediate redirect body unread, so only the final
+    response is subject to the caller's capped read.
+    """
+
+    def test_a_redirect_body_is_not_read_by_a_real_session(self):
+        redirect_body = _CountingBody(b"x" * (9 * 1024 * 1024))
+        final_body = _CountingBody(b"final body")
+        adapter = _ScriptedAdapter([
+            (302, {"Location": "/final"}, redirect_body),
+            (200, {"Content-Type": "text/plain"}, final_body),
+        ])
+        session = transport.requests.Session()
+        session.mount("https://", adapter)
+
+        with mock.patch.object(transport.requests, "Session",
+                               return_value=session):
+            with transport.https_get("https://example.test/start", 5, "ua",
+                                     stream=True) as response:
+                self.assertEqual(200, response.status_code)
+                self.assertEqual(
+                    b"final body",
+                    transport.read_capped_content(response, 1024))
+
+        self.assertEqual(0, redirect_body.bytes_read)
+        self.assertTrue(redirect_body.closed)
+        self.assertTrue(final_body.closed)
+        self.assertEqual([], adapter.replies)
 
 
 class FetchDeadlineTest(unittest.TestCase):

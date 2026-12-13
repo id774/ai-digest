@@ -3,7 +3,7 @@
 *.md diff=markdown
 
 # No file is given linguist-language. Nothing here makes GitHub render a
-# document that carries no extension; that is what the .md names are for.
+# document that carries no extension. Use the .md extension for Markdown.
 
 # doc/VERSIONS is underlined plain text, not Markdown. With diff=markdown its
 # hunk headers lose the version line they now carry. doc/COPYING and

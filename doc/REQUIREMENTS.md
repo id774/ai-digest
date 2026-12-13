@@ -194,8 +194,10 @@ non-HTTPS effective value, or one embedding credentials (userinfo), is a
 configuration error before collection begins, and the error never quotes an
 item that contains credentials.
 
-An RSS article without a nonblank title is skipped without discarding the other
-articles in the feed. The application does not invent a title.
+A paper or news article without a nonblank title is skipped without discarding
+the other entries from its source. The application does not invent a title.
+An entry without a usable publication timestamp is dropped with a warning. It
+does not fail its source or count as outside the collection window.
 
 Only material published inside a **look back window** is kept — twenty four
 hours by default, and configurable, because a quiet weekend is answered by
@@ -522,7 +524,7 @@ The batch runs unattended, so how it fails is part of what it is.
   downgrade refused before a plaintext request — but others yielded valid items,
 - some external images could not be obtained, including one whose scraped link
   cannot be resolved to a URL,
-- some entries carried a publication time that cannot be represented and were
+- some entries lacked a usable publication timestamp and were
   dropped without counting their source as failed,
 - some individual topics returned by an API-backed model were malformed.
 
@@ -635,6 +637,9 @@ carries an explicit timeout setting instead of the SDK default.**
 - A credential is never committed, never logged at any level, and never quoted
   in an error message, and that includes credentials embedded in a feed URL.
   Its absence is reported as absence.
+- A report containing a recognized form of the configured endpoint credential
+  is refused before publication. The diagnostic does not quote the credential,
+  and an existing report for that date remains unchanged.
 - **Where the viewer is exposed, access control belongs to the layer in front of
   it** — TLS, authentication, an address restriction, a VPN — as the environment
   requires. The application provides none of its own.

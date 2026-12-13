@@ -51,6 +51,9 @@
 #  - See requirements.txt (config.py supplies the topic limit)
 #
 #  Version History:
+#  v2.0 2026-12-13
+#       Reject excessively nested or non-UTF-8-encodable stored reports as
+#       corrupt.
 #  v1.9 2026-12-04
 #       Select and remove invalid date directories with mount protection.
 #  v1.8 2026-12-03
@@ -479,7 +482,7 @@ def _read_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -491,6 +494,11 @@ def _read_report(data_dir: str, date: str) -> Optional[Dict[str, Any]]:
             or not isinstance(stats, dict)
             or not isinstance(stored_date, str)
             or stored_date != date):
+        return None
+    try:
+        json.dumps({"date": stored_date, "topics": topics, "stats": stats},
+                   ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):
         return None
     if not all(_is_valid_topic_payload(item) for item in topics):
         return None

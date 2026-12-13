@@ -7,12 +7,19 @@ v1.3.1 (Release Date: TBD)
   an incompatible change that enables regeneration of past reports.
 - Add manual prune and clean for old reports and invalid date directories.
   Prune defaults to 90 days. Both protect mounts and delete only with --apply.
-- Redact endpoint credentials echoed in run logs, including API error and
-  debug response output.
+- Keep endpoint credentials out of run logs and refuse reports that contain a
+  recognized credential form.
 - Refuse to publish a report when its required stylesheet cannot be copied.
 - Show an unknown period for a non-demo report with an invalid stored length.
 - Improve English in documentation, source comments, and diagnostic messages,
   and clarify repository maintenance policies.
+- Do not consume redirect bodies before validating the next request target.
+- Reject entries without usable timestamps or titles, preserving other valid
+  entries from their sources.
+- Reject corrupt stored reports containing excessive JSON nesting or invalid
+  Unicode without disrupting the viewer or pruning.
+- Reject viewer ports outside 1 through 65535 before startup.
+- Keep topic cards within narrow mobile viewports.
 
 v1.3 (2026-11-24)
 -----------------
@@ -27,7 +34,7 @@ v1.3 (2026-11-24)
 - Require ASCII digits in report dates, an incompatible change to which
   report dates are accepted.
 - Skip untitled RSS entries instead of publishing blank topic headlines.
-- Fall back for incomplete images or malformed URLs; validate and pin public
+- Fall back for incomplete images or malformed URLs. Validate and pin public
   IPv4/IPv6 targets within the fetch deadline with safe DNS restoration.
 - Reject Anthropic text JSON fallback responses stopped by the token limit.
 - Reject citations with missing hosts or invalid ports, an incompatible
@@ -54,7 +61,7 @@ v1.2.3 (2026-09-23)
 - Incompatible: require explicit SUMMARIZER_BASE_URL and the optional openai
   package for openai-compatible, both checked before collecting.
 - Build a report in a staging directory and publish it whole only once
-  complete; confine a stored asset - copied, rendered, served - to its dir.
+  complete. Confine a stored asset - copied, rendered, served - to its dir.
 - Incompatible: reject invalid numeric settings instead of using defaults or
   failing later in a run.
 - Incompatible: scope configuration to each execution path, the viewer and
@@ -62,7 +69,7 @@ v1.2.3 (2026-09-23)
 - Reject impossible calendar dates before report or archive path work.
 - Incompatible: reject unusable explicit font paths instead of falling back.
 - Incompatible: require strict HTTPS for configured retrieval targets and an
-  explicit SUMMARIZER_BASE_URL; validate hostname and port.
+  explicit SUMMARIZER_BASE_URL. Validate hostname and port.
 - Incompatible: limit MAX_TOPICS to 1 through 6 so report.json, HTML and
   summary.png keep the same topic set.
 - Refuse text JSON fallback responses that embed a report inside surrounding
@@ -76,7 +83,8 @@ v1.2.3 (2026-09-23)
 - Incompatible: normalize CLI scalar overrides like environment values: trim,
   lower-case tokens and clear blanks.
 - Bound external input further: a fetch's hard deadline now covers DNS
-  too; refuse a decompression-bomb image scraped or re-rendered; cap body.
+  too. Refuse a decompression-bomb image scraped or re-rendered. Cap the
+  response body.
 - Validate API-backed topic fields by type instead of str() coercion, require
   2-4 usable bullets, and select up to 3 sources by validity, not position.
 - Show a safe demo period and citation-derived data-source label, validate
@@ -110,7 +118,7 @@ v1.2.1 (2026-08-09)
 v1.2 (2026-08-05)
 -----------------
 - Rename the endpoint settings from ANTHROPIC_*/OPENAI_* to a single SUMMARIZER_*
-  set naming the wire protocol; CLI options follow suit.
+  set naming the wire protocol. CLI options follow suit.
 - Refuse the superseded setting names at startup. Upgrading a host means unsetting
   them wherever they were exported, not only editing .env.
 - Bound the summarization request with SUMMARIZER_TIMEOUT, defaulting to 180
@@ -127,15 +135,15 @@ v1.2 (2026-08-05)
 
 v1.1.1 (2026-08-04)
 -------------------
-- Read the feed timestamps as UTC, which is what feedparser returns; a host east
+- Read the feed timestamps as UTC, which is what feedparser returns. A host east
   of UTC had been losing the offset from its look back window.
 - Name the configured look back window in the prompt and in the summary image
   instead of always announcing 24 hours.
 - Report why a run collected nothing: unreachable sources, nothing published in
-  the window, or none configured; partial loss still continues.
+  the window, or none configured. Continue when only some sources fail.
 - Copy the composite image of the captured report into doc/screenshots from
   tools/capture_screens.py.
-- Accept every setting as a cli.py option named after its variable; the three
+- Accept every setting as a cli.py option named after its variable. The three
   credentials have none, since a command line is world-readable.
 - Keep the categories of the leading topics in the legend of the summary image.
 - Draw a card instead of ending the run when an image is refused as a
@@ -164,7 +172,7 @@ v1.1 (2026-08-02)
   summarizer.
 - Add ANTHROPIC_MAX_RETRIES.
 - Add SUMMARIZER_BACKEND=openai, an OpenAI-compatible path validated through the
-  same to_topics(); the openai package is imported only when used.
+  same to_topics(). The openai package is imported only when used.
 - Name the stop reason and block types when no build_report call is found, accept
   only a block named build_report, and log one summary line per response.
 - Add doc/POLICY, the ai-digest implementation policy adapted for a single Python

@@ -38,6 +38,8 @@
 #    - Name a demo report by its model field even with a stale numeric
 #      lookback_hours left over from before that rule existed.
 #    - Report a missing date as a failed run.
+#    - Report a report nested past the recursion limit, or holding a lone
+#      surrogate, as no stored report, leaving report.json unchanged.
 #    - Confirm a demo run does not record a collection window.
 #    - Show a report-local topic image in the standalone HTML, and omit an
 #      external URL, an absolute or escaping path, a missing file and an
@@ -55,6 +57,8 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.5 2026-12-13
+#       Cover refusal to render deeply nested or invalid Unicode reports.
 #  v1.4 2026-12-03
 #       Cover invalid stored collection lengths without changing reports.
 #  v1.3 2026-12-02
@@ -136,6 +140,37 @@ class RenderLookbackTest(unittest.TestCase):
             args = cli.parse_args(["render", "2026-01-01"])
             with self.assertLogs("ai_digest.cli", "ERROR"):
                 self.assertEqual(1, cli.command_render(args, config))
+
+    def test_reports_a_corrupt_report_as_missing(self):
+        depth = sys.getrecursionlimit() + 100
+        topic = ('{"category": "c", "title": "\\ud800", "bullets": ["a"], '
+                 '"sources": [{"title": "s", "url": "https://x.test/"}]}')
+        report = '{{"date": "{0}", "topics": [{1}], "stats": {2}}}'
+        cases = {
+            "deep nesting": report.format(DATE, "",
+                                          "[" * depth + "]" * depth),
+            "lone surrogate": report.format(DATE, topic, "{}"),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), \
+                    tempfile.TemporaryDirectory() as directory:
+                save_report(directory, DATE, [], {})
+                path = os.path.join(report_dir(directory, DATE),
+                                    "report.json")
+                with open(path, "w", encoding="ascii") as handle:
+                    handle.write(text)
+                config = replace(Config(), data_dir=directory)
+                args = cli.parse_args(["render", DATE])
+                with mock.patch.object(cli.compose_image,
+                                       "compose") as compose, \
+                        self.assertLogs("ai_digest.cli", "ERROR") as logs:
+                    self.assertEqual(1, cli.command_render(args, config))
+
+                compose.assert_not_called()
+                self.assertIn("no stored report for " + DATE,
+                              logs.output[0])
+                with open(path, encoding="ascii") as handle:
+                    self.assertEqual(text, handle.read())
 
 
 def _topic(image=None, title="見出し"):
