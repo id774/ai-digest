@@ -147,9 +147,13 @@
 #  - USER_AGENT
 #      User-Agent header sent with every collector and scraper request.
 #  - PORT
-#      TCP port used by the development server and by gunicorn.
+#      TCP port used by the development server and by gunicorn. Valid
+#      values are 1 through 65535. The default is 3000.
 #
 #  Version History:
+#  v2.8 2026-12-13
+#       Reject viewer ports above 65535, an incompatible change to accepted
+#       PORT values.
 #  v2.7 2026-12-04
 #       Preserve archive path components for the clean command.
 #  v2.6 2026-12-02
@@ -314,8 +318,8 @@ DEFAULT_NEWS_FEED_URLS = ",".join([
     "https://developer.nvidia.com/blog/feed",
 ])
 
-# Font paths probed when AI_DIGEST_FONT_PATH is not set. Only fonts with
-# CJK glyphs are listed, because every rendered string is Japanese.
+# Font paths probed when AI_DIGEST_FONT_PATH is not set. CJK glyphs are
+# required for the fixed Japanese labels, including in plain mode.
 CJK_FONT_CANDIDATES = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
@@ -934,7 +938,7 @@ def load_viewer_config() -> Config:
     """
     env = _dotenv_values()
     return Config(data_dir=_resolve_data_dir(env),
-                 port=_env_int(env, "PORT", 3000, 1))
+                 port=_env_int(env, "PORT", 3000, 1, 65535))
 
 
 def load_list_config(overridden: Collection[str] = ()) -> Config:
@@ -1004,5 +1008,5 @@ def load_config() -> Config:
     """
     env = _dotenv_values()
     _refuse_legacy_variables(env)
-    return Config(port=_env_int(env, "PORT", 3000, 1),
+    return Config(port=_env_int(env, "PORT", 3000, 1, 65535),
                  **_resolve_batch_settings(env))

@@ -56,6 +56,10 @@
 #      let the viewer answer 404 while an ASCII report is still served.
 #    - Refuse a stored report above six topics in load_report() and the
 #      viewer, accept six, and keep the file and the listing unchanged.
+#    - Read a report nested past the recursion limit, or holding a lone
+#      surrogate in a title or in the statistics, as no report in
+#      load_report() and the viewer, while another date and /healthz
+#      still answer 200.
 #    - Serve summary.png with 200 only from its report directory, and answer
 #      404 for a missing file, an outside symlink and an invalid date.
 #    - Omit a topic image outside its report directory from the viewer
@@ -114,6 +118,8 @@
 #  - Standard library only
 #
 #  Version History:
+#  v1.8 2026-12-13
+#       Cover corrupt JSON nesting and invalid Unicode in stored reports.
 #  v1.7 2026-12-04
 #       Cover invalid date directory selection and removal safety.
 #  v1.6 2026-12-03
@@ -140,6 +146,7 @@ import errno
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -285,6 +292,25 @@ class AsciiDigitDateTest(unittest.TestCase):
                             "/reports/" + date + "/image").status_code)
 
 
+def corrupt_report_texts(date):
+    """
+    Return report.json texts that parse as JSON only in theory: one
+    nested past the recursion limit, and others whose title, statistics
+    value or statistics key holds a lone surrogate written as an ASCII
+    escape.
+    """
+    depth = sys.getrecursionlimit() + 100
+    topic = ('{{"category": "c", "title": {0}, "bullets": ["a"], '
+             '"sources": [{{"title": "s", "url": "https://x.test/"}}]}}')
+    report = '{{"date": "{0}", "topics": [{1}], "stats": {2}}}'
+    return {
+        "deep nesting": report.format(date, "", "[" * depth + "]" * depth),
+        "title": report.format(date, topic.format('"\\ud800"'), "{}"),
+        "stats value": report.format(date, "", '{"note": "\\ud800"}'),
+        "stats key": report.format(date, "", '{"\\ud800": 1}'),
+    }
+
+
 class ReportBoundaryTest(unittest.TestCase):
     """ Stored topics and images are checked where they are read. """
 
@@ -341,6 +367,24 @@ class ReportBoundaryTest(unittest.TestCase):
         self.store([])
 
         self.assertEqual([], load_report(self.data, self.DATE)["topics"])
+
+    def test_deep_nesting_and_a_lone_surrogate_are_corrupt(self):
+        other = "2026-11-06"
+        save_report(self.data, other, self.topics(1), {})
+        for name, text in corrupt_report_texts(self.DATE).items():
+            with self.subTest(case=name):
+                path = os.path.join(self.store([]), REPORT_FILENAME)
+                with open(path, "w", encoding="ascii") as handle:
+                    handle.write(text)
+
+                self.assertIsNone(load_report(self.data, self.DATE))
+                self.assertEqual(404, self.client.get(
+                    "/reports/" + self.DATE).status_code)
+                self.assertEqual(200, self.client.get(
+                    "/reports/" + other).status_code)
+                self.assertEqual(200, self.client.get("/healthz").status_code)
+                with open(path, encoding="ascii") as handle:
+                    self.assertEqual(text, handle.read())
 
     def test_summary_image_is_served_only_from_its_directory(self):
         directory = self.store(self.topics(1))

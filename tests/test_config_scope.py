@@ -50,6 +50,7 @@
 #    - Let 'render', 'demo' and 'run' ignore what is out of their own
 #      scope, and still reject their own invalid setting, unusable font
 #      path and (for 'run') legacy endpoint variable alike.
+#    - Resolve a viewer PORT of 65535, and reject 65536 and 65537.
 #    - Skip a setting the command line replaces, whatever its exported or
 #      .env value, while still refusing one left alone and a legacy name.
 #    - Import app.py surviving a batch-only setting error, and failing
@@ -64,6 +65,8 @@
 #  - See requirements.txt (the app.py case imports Flask. Font cases use Pillow)
 #
 #  Version History:
+#  v1.3 2026-12-13
+#       Cover viewer port bounds within the scoped loader.
 #  v1.2 2026-11-07
 #       Cover skipping the settings an override replaces, per scope.
 #  v1.1 2026-09-23
@@ -212,6 +215,14 @@ class ViewerIsolationTest(unittest.TestCase):
     def test_still_rejects_its_own_invalid_port(self):
         with self.assertRaisesRegex(RuntimeError, "PORT"):
             load_with(config.load_viewer_config, {"PORT": "not-a-number"})
+
+    def test_bounds_its_port_by_the_largest_tcp_port(self):
+        self.assertEqual(65535, load_with(config.load_viewer_config,
+                                          {"PORT": "65535"}).port)
+        for value in ("65536", "65537"):
+            with self.subTest(port=value):
+                with self.assertRaisesRegex(RuntimeError, "PORT"):
+                    load_with(config.load_viewer_config, {"PORT": value})
 
 
 class ListIsolationTest(unittest.TestCase):

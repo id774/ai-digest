@@ -34,8 +34,9 @@
 #
 #  Test Cases:
 #    - Default to 90 days and no deletion, print help with exit status 0,
-#      keep --version, and refuse --keep-days and --apply on the other
-#      commands with exit status 2.
+#      keep --version equal to the application version, state in the root
+#      help that the viewer port has no option, and refuse --keep-days and
+#      --apply on the other commands with exit status 2.
 #    - List only the reports at least N days old, oldest first, and
 #      change nothing without --apply.
 #    - Delete exactly those directories with --apply, leaving the rest
@@ -59,7 +60,8 @@
 #      candidate's report.json cannot be examined, opened or read, even
 #      after lstat() succeeded, or when the archive cannot be examined
 #      to tell whether the date is a mount point, while a corrupt or
-#      missing one is still skipped. Stop a deletion whose recheck fails
+#      missing one is still skipped, as is one nested past the recursion
+#      limit or holding a lone surrogate. Stop a deletion whose recheck fails
 #      the same way, after what was already deleted, and keep render
 #      reading an unreadable report as missing.
 #    - Read DATA_DIR by the existing precedence, alone, untroubled by
@@ -78,6 +80,9 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.3 2026-12-13
+#       Cover corrupt report exclusion and check CLI version and help against
+#       their contracts.
 #  v1.2 2026-12-04
 #       Cover clean selection, preview, removal and safety boundaries.
 #  v1.1 2026-12-03
@@ -104,7 +109,7 @@ from unittest import mock
 
 import cli
 import config as config_module
-from ai_digest import Topic, storage
+from ai_digest import Topic, __version__, storage
 from ai_digest.storage import save_report
 
 # 2026-12-02 12:00 in Japan, the host date every case uses unless it
@@ -132,6 +137,25 @@ def make_report(data_dir, date, stats=None):
         with open(os.path.join(directory, name), "wb") as handle:
             handle.write(content)
     return directory
+
+
+def corrupt_report_texts(date):
+    """
+    Return report.json texts the reader must refuse: one nested past
+    the recursion limit, and one whose title holds a lone surrogate
+    written as an ASCII escape.
+    """
+    depth = sys.getrecursionlimit() + 100
+    return {
+        "deep nesting": '{{"date": "{0}", "topics": [], "stats": {1}}}'.format(
+            date, "[" * depth + "]" * depth),
+        "lone surrogate": json.dumps({
+            "date": date, "stats": {},
+            "topics": [{"category": "c", "title": "\ud800",
+                        "bullets": ["a"],
+                        "sources": [{"title": "s",
+                                     "url": "https://example.test/a"}]}]}),
+    }
 
 
 def snapshot(root):
@@ -299,13 +323,20 @@ class OptionContractTest(PruneTestCase):
         for option in ("--keep-days", "--apply", "--data-dir", "--verbose"):
             self.assertIn(option, output.getvalue())
 
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), \
+                self.assertRaises(SystemExit) as stop:
+            cli.parse_args(["--help"])
+        self.assertEqual(0, stop.exception.code)
+        self.assertIn("viewer port", " ".join(output.getvalue().split()))
+
         for flag in ("-v", "--version"):
             output = io.StringIO()
             with contextlib.redirect_stdout(output), \
                     self.assertRaises(SystemExit) as stop:
                 cli.parse_args([flag])
             self.assertEqual(0, stop.exception.code)
-            self.assertEqual("1.3", output.getvalue().strip())
+            self.assertEqual(__version__, output.getvalue().strip())
 
     def test_keep_days_and_apply_option_scope(self):
         for argv in (["run", "--apply"], ["run", "--keep-days", "9"],
@@ -1019,6 +1050,26 @@ class ReportReadErrorTest(PruneTestCase):
                 self.assertEqual(without(before, "2026-09-01", "2026-09-03"),
                                  snapshot(self.root))
 
+    def test_deep_nesting_and_a_lone_surrogate_are_not_listed(self):
+        for name, content in corrupt_report_texts("2026-09-02").items():
+            with self.subTest(case=name):
+                for date in self.DATES:
+                    shutil.rmtree(os.path.join(self.archive, date),
+                                  ignore_errors=True)
+                self.make("2026-09-01", "2026-09-03")
+                broken = os.path.join(self.archive, "2026-09-02")
+                os.makedirs(broken)
+                with open(os.path.join(broken, "report.json"), "w",
+                          encoding="ascii") as handle:
+                    handle.write(content)
+                before = snapshot(self.root)
+
+                code, output, _errors, _log = self.prune([])
+                self.assertEqual(0, code)
+                self.assertEqual(["2026-09-01", "2026-09-03"],
+                                 self.listed(output))
+                self.assertEqual(before, snapshot(self.root))
+
     def test_an_unreadable_recheck_stops_after_what_was_deleted(self):
         self.make(*self.DATES)
         before = snapshot(self.root)
@@ -1295,7 +1346,7 @@ class CleanCommandTest(PruneTestCase):
                     self.assertRaises(SystemExit) as stop:
                 cli.parse_args([flag])
             self.assertEqual(0, stop.exception.code)
-            self.assertEqual("1.3", output.getvalue().strip())
+            self.assertEqual(__version__, output.getvalue().strip())
 
     def test_valid_dates_and_reserved_names_are_kept(self):
         self.make("0001-01-01", "2024-02-29", "2026-09-01", "2026-12-04",

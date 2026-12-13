@@ -217,7 +217,7 @@ Its URL is never printed in the override log.
 | `DATA_DIR` | `data/reports` | Directory holding the generated reports. |
 | `HTTP_TIMEOUT` | `60` | Timeout in seconds of every collector and scraper request. The summarization request uses `SUMMARIZER_TIMEOUT`. |
 | `USER_AGENT` | `ai-digest/1.0 ...` | User-Agent sent with every collector and scraper request. The summarization request does not carry it. |
-| `PORT` | `3000` | Port of the development server and of gunicorn. |
+| `PORT` | `3000` | TCP port used by the development server and by gunicorn. Valid values are 1 through 65535. The default is 3000. |
 
 The default `NEWS_FEED_URLS` are, in this order:
 
@@ -261,9 +261,11 @@ before the affected request. Refusal messages do not quote the URL. An article
 or paper link containing URL credentials (userinfo) is not collected or
 published. A stored legacy link of that kind renders as no link. An image URL
 with userinfo is not fetched. A later safe image candidate may be tried, and
-otherwise a local card is used. Image credits contain no userinfo. An RSS
-article without a nonblank title is skipped without discarding the other
-articles in the feed. The application does not invent a title.
+otherwise a local card is used. Image credits contain no userinfo. A paper or
+news article without a nonblank title is skipped without discarding the other
+entries from its source. The application does not invent a title. An entry
+without a usable publication timestamp is dropped with a warning. It does not
+fail its source or count as outside the collection window.
 
 ### Anthropic-compatible APIs
 
@@ -929,7 +931,10 @@ No credential appears at any level. A missing key is reported as missing, never
 quoted, and neither the key nor the token is included in a message that names a
 setting. The run's log output redacts the resolved endpoint credentials, even
 when an API response or an SDK error echoes them. The response body remains
-available at `DEBUG`, with the credentials redacted.
+available at `DEBUG`, with the credentials redacted. A report containing a
+recognized form of the configured endpoint credential is refused before
+publication. The diagnostic does not quote the credential, and an existing
+report for that date remains unchanged.
 
 ## Tests
 
@@ -1166,9 +1171,9 @@ python app.py
 The demo builds a report from the sample bundled in `ai_digest/demo/`. It
 collects nothing and calls no API, so it runs on a fresh clone with neither a
 key nor outbound access, and it is the quickest way to see what a finished
-report looks like. The result is a normal report under `data/reports/`, which
-the viewer lists next to the collected ones and marks with `"model": "demo"` in
-its statistics.
+report looks like. The result is a normal report under `DATA_DIR` (default
+`data/reports/`), which the viewer lists next to the collected ones and marks
+with `"model": "demo"` in its statistics.
 
 ```sh
 python cli.py demo --date 2026-08-01   # file it under another date
@@ -1176,9 +1181,10 @@ python cli.py demo --input mine.json   # use another sample
 ```
 
 The date defaults to the one recorded in the sample, so repeated runs overwrite
-the same directory. Delete `data/reports/<date>/` to remove the demo again. A
-custom sample whose recorded date is not a real calendar date fails the command
-before anything is generated. [`doc/DEMO.md`](doc/DEMO.md) describes what the
+the same directory. To remove the demo, delete its date directory under the
+`DATA_DIR` used when it was generated. Confirm that the directory holds the
+demo report before deleting it. A custom sample whose recorded date is not a
+real calendar date fails the command before anything is generated. [`doc/DEMO.md`](doc/DEMO.md) describes what the
 demo replaces and how it differs from a collected report.
 
 This is not the same as `SUMMARIZER_BACKEND=plain`, which still collects from
@@ -1202,8 +1208,8 @@ The archive index, the entry point of the viewer:
 
 ![Archive index of the viewer](doc/screenshots/index-desktop.png)
 
-These pages were captured from a demo run, so they can be reproduced without a
-key and without collecting anything:
+The checked-in screenshots include a collected report. To generate a comparable
+report and browse it without a key or network collection, run:
 
 ```sh
 python cli.py demo          # build the bundled sample report

@@ -94,6 +94,7 @@
 #    - Accept a retry budget of zero, and reject a negative one.
 #    - Reject zero and a negative value for the other numeric settings.
 #    - Accept MAX_TOPICS at its lower and upper bound, 1 and 6, and reject 7.
+#    - Accept PORT at its upper bound, 65535, and reject 65536.
 #    - Bound LOOKBACK_HOURS for run and load_config() by the whole hours
 #      between the current UTC time and the earliest representable UTC
 #      datetime, accepting the bound and refusing one above it, or a huge
@@ -118,6 +119,8 @@
 #  - Pillow
 #
 #  Version History:
+#  v2.0 2026-12-13
+#       Cover the upper bound of the viewer port.
 #  v1.9 2026-12-02
 #       Cover the LOOKBACK_HOURS bound taken from the end of a past window.
 #  v1.8 2026-11-15
@@ -508,10 +511,11 @@ class BlankSummarizerSettingTest(unittest.TestCase):
 
 # (env var name, Config field, default, minimum, maximum, a valid sample
 # strictly inside the setting's range) for every integer setting.
-# MAX_TOPICS is the one setting with a fixed upper bound, since it names
-# how many cards the fixed summary image grid can draw. Its sample is 5,
-# not default + 1 (7), which is outside that range. Every other setting
-# has no fixed maximum, and its sample is simply default + 1. The bound
+# MAX_TOPICS has a fixed upper bound, since it names how many cards the
+# fixed summary image grid can draw. Its sample is 5, not default + 1
+# (7), which is outside that range. PORT is bounded by the largest TCP
+# port, 65535. Every other setting has no fixed maximum. The sample of
+# every setting except MAX_TOPICS is simply default + 1. The bound
 # 'run' puts on LOOKBACK_HOURS depends on the current time, so it is not
 # listed here: LookbackWindowTest covers it at fixed times instead.
 NUMERIC_SETTINGS = (
@@ -522,7 +526,7 @@ NUMERIC_SETTINGS = (
     ("LOOKBACK_HOURS", "lookback_hours", 24, 1, None, 25),
     ("MAX_TOPICS", "max_topics", 6, 1, 6, 5),
     ("HTTP_TIMEOUT", "http_timeout", 60, 1, None, 61),
-    ("PORT", "port", 3000, 1, None, 3001),
+    ("PORT", "port", 3000, 1, 65535, 3001),
 )
 
 

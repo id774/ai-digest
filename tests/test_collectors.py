@@ -82,12 +82,19 @@
 #    - Keep only valid, unique articles inside a past window of an
 #      unordered feed, and read an empty feed without failing it.
 #    - Name the searched window when nothing was collected.
+#    - Drop an undated entry in both collectors without reading it as the
+#      epoch, keep an entry dated exactly at the epoch, keep scanning an
+#      arXiv category past an undated paper, and skip an untitled paper
+#      while keeping a titled one without a summary.
 #
 #  Requirements:
 #  - Python Version: 3.9 or later
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.7 2026-12-13
+#       Cover missing timestamps, continued collection and rejection of
+#       untitled papers.
 #  v1.6 2026-12-02
 #       Cover the window callers fix for both collectors and the arXiv
 #       submission date search of a past date.
@@ -119,6 +126,7 @@ from urllib.parse import parse_qsl
 
 import cli
 from ai_digest import CollectionResult, transport
+from ai_digest.analyzer import plain
 from ai_digest.collectors import arxiv, news_rss
 
 
@@ -827,6 +835,110 @@ class UnrepresentableTimeTest(unittest.TestCase):
                     module._entry_datetime(raw_entry)
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class MissingTimeAndTitleTest(unittest.TestCase):
+    """
+    An entry without a usable timestamp is dropped on its own, without
+    being read as the epoch, and an untitled paper is skipped while the
+    other papers of its category are kept.
+    """
+
+    def test_an_undated_entry_is_not_read_as_the_epoch(self):
+        end = EPOCH + timedelta(hours=24)
+        entries = [
+            _entry_at("https://example.test/epoch", EPOCH),
+            SimpleNamespace(link="https://example.test/undated", title="T",
+                            summary="S"),
+            _entry_at("https://example.test/later",
+                      EPOCH + timedelta(hours=1)),
+        ]
+        parsed = SimpleNamespace(entries=entries,
+                                 feed=SimpleNamespace(title="Feed"))
+        for name in ("news", "arxiv"):
+            with self.subTest(source=name):
+                if name == "news":
+                    with mock.patch.object(news_rss, "https_get"), \
+                            mock.patch.object(news_rss, "read_capped_content",
+                                              return_value=b""), \
+                            mock.patch.object(news_rss.feedparser, "parse",
+                                              return_value=parsed):
+                        with self.assertLogs(news_rss.logger,
+                                             "WARNING") as logs:
+                            result = news_rss.collect(
+                                ["https://feed.test/rss"], 48, 15, "ua",
+                                end, True)
+                else:
+                    with mock.patch.object(arxiv, "_fetch_category",
+                                           return_value=(entries, "")):
+                        with self.assertLogs(arxiv.logger, "WARNING") as logs:
+                            result = arxiv.collect(["cs.AI"], 10, 48, 15,
+                                                   "ua", end, True)
+
+                self.assertEqual(
+                    ["https://example.test/later",
+                     "https://example.test/epoch"],
+                    [entry.url for entry in result.entries])
+                self.assertEqual(3, result.items_seen)
+                self.assertEqual(0, result.items_outside_window)
+                self.assertEqual(0, result.sources_failed)
+                self.assertEqual(1, len(logs.output))
+                self.assertIn("missing or unrepresentable", logs.output[0])
+                self.assertNotIn("example.test", logs.output[0])
+
+    def test_an_undated_paper_does_not_end_the_category(self):
+        entries = [
+            _entry_at("https://example.test/first",
+                      REFERENCE_TIME - timedelta(hours=1)),
+            SimpleNamespace(link="https://example.test/undated", title="T",
+                            summary="S"),
+            _entry_at("https://example.test/second",
+                      REFERENCE_TIME - timedelta(hours=2)),
+        ]
+        with mock.patch.object(arxiv, "_utc_now",
+                               return_value=REFERENCE_TIME), \
+                mock.patch.object(arxiv, "_fetch_category",
+                                  return_value=(entries, "")):
+            with self.assertLogs(arxiv.logger, "WARNING"):
+                result = arxiv.collect(["cs.AI"], 10, 24)
+
+        self.assertEqual(
+            ["https://example.test/first", "https://example.test/second"],
+            [entry.url for entry in result.entries])
+        self.assertEqual(3, result.items_seen)
+        self.assertEqual(0, result.items_outside_window)
+        self.assertEqual(0, result.sources_failed)
+
+    def test_an_untitled_paper_is_skipped_and_the_others_are_kept(self):
+        inside = REFERENCE_TIME - timedelta(hours=1)
+        entries = [
+            SimpleNamespace(link="https://example.test/paper", title=" \n ",
+                            summary="Summary.",
+                            published_parsed=inside.timetuple()),
+            SimpleNamespace(link="https://example.test/paper",
+                            title="Valid title", summary="",
+                            published_parsed=inside.timetuple()),
+        ]
+        with mock.patch.object(arxiv, "_utc_now",
+                               return_value=REFERENCE_TIME), \
+                mock.patch.object(arxiv, "_fetch_category",
+                                  return_value=(entries, "")):
+            with self.assertLogs(arxiv.logger, "WARNING") as logs:
+                result = arxiv.collect(["cs.AI"], 10, 24)
+
+        self.assertEqual(["Valid title"],
+                         [entry.title for entry in result.entries])
+        self.assertEqual(["https://example.test/paper"],
+                         [entry.url for entry in result.entries])
+        self.assertEqual(1, len(logs.output))
+        self.assertIn("without a title", logs.output[0])
+        topics = plain.summarize(result.entries, 6)
+        self.assertEqual(1, len(topics))
+        self.assertEqual("Valid title", topics[0].title)
+        self.assertEqual(["Valid title"], topics[0].bullets)
+
+
 class FeedCredentialTest(unittest.TestCase):
     """ A credential-bearing feed URL is never requested or reported. """
 
@@ -1254,8 +1366,8 @@ class PastDateFeedTest(unittest.TestCase):
         self.assertEqual(["https://example.test/b", "https://example.test/a"],
                          [entry.url for entry in result.entries])
         self.assertEqual(9, result.items_seen)
-        # The newer, the older and the undated (read as the epoch).
-        self.assertEqual(3, result.items_outside_window)
+        # The newer and the older entries. The undated entry is invalid.
+        self.assertEqual(2, result.items_outside_window)
         self.assertEqual(0, result.sources_failed)
 
     def test_an_empty_feed_is_read_not_failed(self):

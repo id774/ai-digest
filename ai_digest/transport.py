@@ -28,6 +28,8 @@
 #  - requests
 #
 #  Version History:
+#  v1.4 2026-12-13
+#       Leave redirect bodies unread before following validated targets.
 #  v1.3 2026-11-11
 #       Use unbracketed IPv6 connection hosts and refuse credential-bearing
 #       request targets and redirects without echoing the URL.
@@ -326,6 +328,9 @@ def https_get(url: str, timeout: int, user_agent: str,
     deadline = time.monotonic() + timeout
 
     with requests.Session() as session:
+        # Prevent Requests from consuming a redirect body to prepare
+        # Response.next. This function handles redirect targets itself.
+        session.resolve_redirects = lambda *args, **kwargs: iter(())
         session.trust_env = trust_env
         current_url = url
         redirects = 0

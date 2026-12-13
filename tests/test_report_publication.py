@@ -45,6 +45,9 @@
 #      report exactly as it was and exit 1.
 #    - 'run' on an existing date: a successful rerun replaces the report
 #      as a whole and drops an artifact only the previous report had.
+#    - A credential an image credit picked up refuses the publication
+#      before report.json is written, keeping the existing report byte for
+#      byte and leaving no staging directory.
 #    - 'demo' follows the same new-date and same-date publication
 #      contract as 'run', for one generation failure, one publication
 #      failure and a successful replacement.
@@ -76,6 +79,8 @@
 #  - See requirements.txt (the command line module imports the whole pipeline)
 #
 #  Version History:
+#  v1.4 2026-12-13
+#       Cover refusal to publish reports with credentials in image credits.
 #  v1.3 2026-12-03
 #       Cover stylesheet failures and successful copying in all writers.
 #  v1.2 2026-12-02
@@ -753,6 +758,36 @@ class RunSameDateTest(unittest.TestCase):
             self.assertEqual(1, status)
             loaded = load_report(data_dir, DATE)
             self.assertEqual({"run": "old"}, loaded["stats"])
+
+    def test_a_credential_in_an_image_credit_keeps_the_existing_report(self):
+        secret = "fixture-secret-ABC123"
+
+        def credit(topics, *_args, **_kwargs):
+            topics[0].image_credit = "Photo by " + secret
+
+        with tempfile.TemporaryDirectory() as data_dir:
+            self.seed_existing_report(data_dir)
+            before = snapshot(data_dir)
+            config = make_config(data_dir, summarizer_api_key=secret)
+            with mock.patch.object(cli, "attach_images",
+                                   side_effect=credit) as images, \
+                    mock.patch.object(cli, "write_report_json") as write, \
+                    mock.patch.object(cli.compose_image,
+                                      "compose") as compose, \
+                    mock.patch.object(cli.build,
+                                      "write_report_html") as html, \
+                    self.assertLogs("ai_digest.cli", "ERROR") as logs:
+                published = cli.build_and_publish_report(
+                    config, DATE, [make_topic("new")], {"run": "new"},
+                    scrape=True)
+
+            self.assertFalse(published)
+            images.assert_called_once()
+            for stub in (write, compose, html):
+                stub.assert_not_called()
+            self.assertEqual(before, snapshot(data_dir))
+            self.assertEqual([DATE], os.listdir(data_dir))
+            self.assertFalse(any(secret in line for line in logs.output))
 
     def test_success_replaces_the_report_and_drops_stale_artifacts(self):
         with tempfile.TemporaryDirectory() as data_dir:
