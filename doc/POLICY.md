@@ -224,10 +224,14 @@ they are read strictly.
 - Do not add a message merely to record ordinary control flow. Keep unattended
   output quiet enough that actionable warnings and errors remain visible.
 - Configure logging once, at the entry point, with `logging.basicConfig` writing
-  to standard error. The batch uses a fully structured, timestamped format
-  (`%(asctime)s %(levelname)s %(name)s: %(message)s`), chosen because every
-  message already carries its level and its logger name, which makes a
-  separate severity prefix redundant.
+  to standard error. Use a structured, timestamped format
+  (`%(asctime)s [%(levelname)s] %(name)s: %(message)s`), in which the brackets
+  set the level apart from the time and the logger name. Every line already
+  carries its level, so do not repeat the level in the message.
+- Display the `WARNING` level as `WARN` by calling
+  `logging.addLevelName(logging.WARNING, "WARN")` immediately before
+  `logging.basicConfig`. Do not call it when a module is imported, because the
+  name applies to the whole process. Every other level keeps its standard name.
 - Log messages must be human-readable and suitable for cron execution. Keep them
   low-noise: a single unattended run must not flood the log file with per-item
   output at the default level.

@@ -20,6 +20,8 @@ v1.3.1 (Release Date: TBD)
   Unicode without disrupting the viewer or pruning.
 - Reject viewer ports outside 1 through 65535 before startup.
 - Keep topic cards within narrow mobile viewports.
+- Show log levels in brackets and display WARNING as WARN, which changes the
+  format of every log line.
 
 v1.3 (2026-11-24)
 -----------------

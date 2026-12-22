@@ -875,9 +875,10 @@ class CredentialLogRedactionTest(unittest.TestCase):
                                        "fixture-public-diagnostic", "SDK debug:"):
                             self.assertEqual(verbose, marker in text, marker)
                         self.assertRegex(
-                            text, r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO "
-                            + backend + r"\._base_client: SDK diagnostic:")
-                        self.assertRegex(text, r" WARNING [\w.]+: dropping "
+                            text, r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} "
+                            r"\[INFO\] " + backend
+                            + r"\._base_client: SDK diagnostic:")
+                        self.assertRegex(text, r" \[WARN\] [\w.]+: dropping "
                                          r"malformed topic.*non-string category")
 
     def test_run_redacts_sdk_exceptions(self):
@@ -892,7 +893,7 @@ class CredentialLogRedactionTest(unittest.TestCase):
                         self.assertEqual("", stdout.getvalue())
                         text = stderr.getvalue()
                         self.assert_secret_absent(text)
-                        self.assertIn("ERROR ai_digest.cli: summarization failed:",
+                        self.assertIn("[ERROR] ai_digest.cli: summarization failed:",
                                       text)
                         self.assertIn("SDK failure:", text)
                         self.assertIn("Traceback (most recent call last):", text)
@@ -1059,7 +1060,7 @@ class CredentialLogRedactionTest(unittest.TestCase):
             scope.callback(handler.close)
             handler.setLevel(logging.DEBUG)
             handler.setFormatter(logging.Formatter(
-                "%(levelname)s %(name)s: %(message)s"))
+                "[%(levelname)s] %(name)s: %(message)s"))
             handler.addFilter(logging.Filter())
             return handler, stream
 
@@ -1108,11 +1109,11 @@ class CredentialLogRedactionTest(unittest.TestCase):
                         if propagate:
                             reached.append(root_text)
                         for text in reached:
-                            self.assertIn("INFO fixture_sdk.client: " + self.PUBLIC
+                            self.assertIn("[INFO] fixture_sdk.client: " + self.PUBLIC
                                           + " endpoint response <redacted>", text)
-                            self.assertIn("DEBUG fixture_sdk.client: " + self.PUBLIC
+                            self.assertIn("[DEBUG] fixture_sdk.client: " + self.PUBLIC
                                           + " response body <redacted>", text)
-                            self.assertIn("ERROR fixture_sdk.client: " + self.PUBLIC
+                            self.assertIn("[ERROR] fixture_sdk.client: " + self.PUBLIC
                                           + " request failed <redacted>", text)
                             self.assertIn("Traceback (most recent call last):", text)
                             self.assertIn("RuntimeError: endpoint refused <redacted>",
@@ -1128,7 +1129,7 @@ class CredentialLogRedactionTest(unittest.TestCase):
             with cli._redact_run_logs(self.SECRET):
                 sdk.warning("%s fallback warning %s", self.PUBLIC, self.SECRET)
             self.assertEqual("", stderr.getvalue())
-            self.assertIn("WARNING fixture_sdk.client: " + self.PUBLIC
+            self.assertIn("[WARN] fixture_sdk.client: " + self.PUBLIC
                           + " fallback warning <redacted>", assert_redacted(stream))
 
         with self.subTest(path="sdk filter"), \

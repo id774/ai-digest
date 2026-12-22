@@ -150,6 +150,9 @@
 #    'run' command, unless SUMMARIZER_BACKEND=plain is used
 #
 #  Version History:
+#  v3.0 2026-12-22
+#       Show log levels in brackets and display WARNING as WARN, which
+#       changes the format of every log line.
 #  v2.9 2026-12-13
 #       Refuse publication of reports containing a recognized endpoint
 #       credential.
@@ -275,9 +278,12 @@ MIDNIGHT_PROBE_HOURS = 26
 
 def configure_logging(verbose: bool) -> None:
     """ Send timestamped logs to stderr, quiet enough for cron. """
+    # Display WARNING as WARN here rather than at import time, because
+    # the name applies to the whole process.
+    logging.addLevelName(logging.WARNING, "WARN")
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stderr,
     )
     # The HTTP stack is chatty at debug level and adds nothing here.

@@ -66,6 +66,9 @@
 #  - playwright, and a Chromium downloaded by it
 #
 #  Version History:
+#  v1.3 2026-12-22
+#       Show log levels in brackets and display WARNING as WARN, which
+#       changes the format of every log line.
 #  v1.2 2026-09-23
 #       Resolve only DATA_DIR through load_list_config(), instead of the
 #       full batch scope, so an unrelated malformed setting cannot stop it.
@@ -188,9 +191,12 @@ def copy_summary_image(data_dir, date, output_dir):
 
 def main(argv=None):
     """ Entry point returning the process exit code. """
+    # Display WARNING as WARN here rather than at import time, because
+    # the name applies to the whole process.
+    logging.addLevelName(logging.WARNING, "WARN")
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stderr,
     )
     args = parse_args(argv)
