@@ -566,7 +566,7 @@ class PastDateRunTest(unittest.TestCase):
                 code, log = self.past_run(data_dir, sources)
 
                 self.assertEqual(0, code)
-                self.assertIn("WARNING ai_digest.cli", log.replace(":", " "))
+                self.assertIn("WARN ai_digest.cli", log.replace(":", " "))
                 self.assertIn("continuing with 3 of 6 sources. A total of 3 "
                               "failed", log)
                 self.assertEqual({"https://news.test/window-early",

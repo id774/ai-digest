@@ -562,16 +562,16 @@ The error names the cause, so a quiet day and a broken network never look alike.
 Every source that answered normally but had nothing recent to offer:
 
 ```
-INFO ai_digest.collectors.arxiv: collected 0 arXiv papers from 5 of 5 categories (300 papers offered, look back 24 hours)
-INFO ai_digest.collectors.news_rss: collected 0 news articles from 7 of 7 feeds (140 articles offered, look back 24 hours)
-ERROR ai_digest.cli: no entry collected: 12 of 12 sources answered and offered 440 items, none of them published within the last 24 hours. Raise --lookback-hours or LOOKBACK_HOURS, or review ARXIV_CATEGORIES and NEWS_FEED_URLS.
+[INFO] ai_digest.collectors.arxiv: collected 0 arXiv papers from 5 of 5 categories (300 papers offered, look back 24 hours)
+[INFO] ai_digest.collectors.news_rss: collected 0 news articles from 7 of 7 feeds (140 articles offered, look back 24 hours)
+[ERROR] ai_digest.cli: no entry collected: 12 of 12 sources answered and offered 440 items, none of them published within the last 24 hours. Raise --lookback-hours or LOOKBACK_HOURS, or review ARXIV_CATEGORIES and NEWS_FEED_URLS.
 ```
 
 Nothing reachable at all:
 
 ```
-WARNING ai_digest.collectors.arxiv: arXiv request failed for cs.AI: HTTPSConnectionPool(host='export.arxiv.org', port=443): Max retries exceeded
-ERROR ai_digest.cli: no entry collected: all 12 sources failed, so nothing was read at all. Check the network connection, the proxy settings and the configured URLs (arXiv cs.AI: ...).
+[WARN] ai_digest.collectors.arxiv: arXiv request failed for cs.AI: HTTPSConnectionPool(host='export.arxiv.org', port=443): Max retries exceeded
+[ERROR] ai_digest.cli: no entry collected: all 12 sources failed, so nothing was read at all. Check the network connection, the proxy settings and the configured URLs (arXiv cs.AI: ...).
 ```
 
 An empty window is expected, not a bug, and it is unrelated to
@@ -585,7 +585,7 @@ causes are common:
   may go a day or more without new posts.
 
 When only some sources fail, the run continues with the rest and logs a
-`WARNING ... continuing with N of M sources` line, so a single broken feed
+`[WARN] ... continuing with N of M sources` line, so a single broken feed
 neither hides the report nor passes unnoticed.
 
 To work around a quiet day:
@@ -909,16 +909,19 @@ Both entry points configure logging once, to standard error, with the same
 format:
 
 ```text
-%(asctime)s %(levelname)s %(name)s: %(message)s
+%(asctime)s [%(levelname)s] %(name)s: %(message)s
 ```
+
+Python's `WARNING` level is displayed as `WARN`. The labels a run normally
+shows are `[INFO]`, `[WARN]` and `[ERROR]`, and `--verbose` adds `[DEBUG]`.
 
 A failure reproduced manually therefore has the same log format as a
 scheduled run.
 
 ```text
-2026-08-05 06:30:14,882 INFO ai_digest.collectors.arxiv: collected 24 arXiv papers from 3 of 3 categories (150 papers offered, look back 24 hours)
-2026-08-05 06:30:52,410 INFO ai_digest.analyzer.summarizer: api response: id=msg_01 model=claude-sonnet-4-5 stop_reason=tool_use content_types=tool_use input_tokens=8123 output_tokens=2044
-2026-08-05 06:30:52,415 INFO ai_digest.analyzer.summarizer: summarized 41 entries into 6 topics
+2026-08-05 06:30:14,882 [INFO] ai_digest.collectors.arxiv: collected 24 arXiv papers from 3 of 3 categories (150 papers offered, look back 24 hours)
+2026-08-05 06:30:52,410 [INFO] ai_digest.analyzer.summarizer: api response: id=msg_01 model=claude-sonnet-4-5 stop_reason=tool_use content_types=tool_use input_tokens=8123 output_tokens=2044
+2026-08-05 06:30:52,415 [INFO] ai_digest.analyzer.summarizer: summarized 41 entries into 6 topics
 ```
 
 The `api response:` line is the one to read when a run fails: `stop_reason` and
