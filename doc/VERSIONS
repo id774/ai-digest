@@ -1,8 +1,8 @@
 ai-digest Repository Version History
 ====================================
 
-v1.3.1 (Release Date: TBD)
---------------------------
+v1.3.1 (2026-12-25)
+-------------------
 - Use --date to select the collection period as well as the report date,
   an incompatible change that enables regeneration of past reports.
 - Add manual prune and clean for old reports and invalid date directories.
